@@ -1,5 +1,7 @@
 # BlondieMCP
 
+<!-- mcp-name: io.github.EntropicEquanimity/blondie-mcp -->
+
 A read-only [MCP](https://modelcontextprotocol.io) server that lets an AI agent understand a Unity project by reading its files directly. **No Unity Editor needed**, so it also runs in CI and on machines without Unity.
 
 Raw Unity YAML is huge and full of numeric fileIDs and GUIDs. BlondieMCP answers questions about scenes, prefabs, ScriptableObjects and asset references in a compact form, with references resolved to asset paths and object names.
