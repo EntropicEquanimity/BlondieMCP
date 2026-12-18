@@ -1,0 +1,67 @@
+"""Project root detection and safe path resolution."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+_REQUIRED_MARKERS = ("Assets", "ProjectSettings")
+
+
+def find_project_root(start: Path | str | None = None) -> Path:
+    """Walk parents from *start* (or cwd) until Assets/ and ProjectSettings/ exist."""
+    current = Path(start or os.getcwd()).resolve()
+    for directory in (current, *current.parents):
+        if all((directory / marker).is_dir() for marker in _REQUIRED_MARKERS):
+            return directory
+    raise ValueError(
+        f"Not a Unity project root (need {_REQUIRED_MARKERS}): {current}"
+    )
+
+
+def safe_path(project_root: Path | str, relative_or_absolute: Path | str) -> Path:
+    """
+    Resolve *relative_or_absolute* and ensure the result is inside *project_root*.
+
+    Rejects paths that escape via ``..``, absolute paths outside the root, and
+    symlink/junction hops that leave the root (checked at each path component).
+    """
+    root = Path(project_root).resolve()
+    if not all((root / marker).is_dir() for marker in _REQUIRED_MARKERS):
+        raise ValueError(f"Invalid Unity project root: {root}")
+
+    raw = Path(relative_or_absolute)
+    candidate = (root / raw).resolve() if not raw.is_absolute() else raw.resolve()
+
+    try:
+        candidate.relative_to(root)
+    except ValueError as exc:
+        raise PermissionError(
+            f"Path outside project root: {relative_or_absolute}"
+        ) from exc
+
+    # Reject symlink/junction components that resolve outside root.
+    rel = candidate.relative_to(root)
+    part = root
+    for segment in rel.parts:
+        part = part / segment
+        if part.is_symlink():
+            resolved_link = part.resolve()
+            try:
+                resolved_link.relative_to(root)
+            except ValueError as exc:
+                raise PermissionError(
+                    f"Symlink escapes project root: {part}"
+                ) from exc
+
+    return candidate
+
+
+def is_inside_project(project_root: Path, path: Path) -> bool:
+    """Return True if *path* resolves to a location under *project_root*."""
+    root = project_root.resolve()
+    try:
+        path.resolve().relative_to(root)
+        return True
+    except ValueError:
+        return False

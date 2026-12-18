@@ -1,0 +1,58 @@
+{
+  "date": "2026-12-18",
+  "project_name": "ModularChess",
+  "tokenizer": "cl100k_base",
+  "note": "tiktoken proxy; not necessarily the model tokenizer",
+  "indexed_asset_count": 559,
+  "question_count": 9,
+  "tokens_tool_total": 17150,
+  "tokens_raw_total": 317526,
+  "token_savings_ratio": 18.51463556851312,
+  "questions": [
+    {
+      "id": "real-overview",
+      "tokens_tool": 1066,
+      "tokens_raw": 1070
+    },
+    {
+      "id": "real-scripts",
+      "tokens_tool": 3454,
+      "tokens_raw": 6079
+    },
+    {
+      "id": "real-scene-tree",
+      "tokens_tool": 643,
+      "tokens_raw": 57459
+    },
+    {
+      "id": "real-object-detail",
+      "tokens_tool": 19,
+      "tokens_raw": 57459
+    },
+    {
+      "id": "real-prefab-info",
+      "tokens_tool": 1061,
+      "tokens_raw": 119715
+    },
+    {
+      "id": "real-scriptable",
+      "tokens_tool": 10287,
+      "tokens_raw": 10200
+    },
+    {
+      "id": "real-find-refs",
+      "tokens_tool": 424,
+      "tokens_raw": 3726
+    },
+    {
+      "id": "real-missing",
+      "tokens_tool": 196,
+      "tokens_raw": 61818
+    },
+    {
+      "id": "real-script-usage",
+      "tokens_tool": 530,
+      "tokens_raw": null
+    }
+  ]
+}

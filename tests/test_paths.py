@@ -1,0 +1,55 @@
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+from blondie_mcp.paths import find_project_root, safe_path
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+
+
+def test_find_project_root_tower_defense():
+    root = find_project_root(FIXTURES / "TowerDefense")
+    assert (root / "Assets").is_dir()
+    assert (root / "ProjectSettings").is_dir()
+
+
+def test_safe_path_relative_inside():
+    root = FIXTURES / "TowerDefense"
+    p = safe_path(root, "Assets/Scenes/Main.unity")
+    assert p.name == "Main.unity"
+    assert root.resolve() in p.parents
+
+
+def test_safe_path_rejects_parent_escape():
+    root = FIXTURES / "TowerDefense"
+    with pytest.raises(PermissionError):
+        safe_path(root, "..")
+
+
+def test_safe_path_rejects_absolute_outside(tmp_path: Path):
+    root = FIXTURES / "TowerDefense"
+    outside = tmp_path / "outside.txt"
+    outside.write_text("nope", encoding="utf-8")
+    with pytest.raises(PermissionError):
+        safe_path(root, outside)
+
+
+def test_safe_path_rejects_symlink_escape(tmp_path: Path):
+    if not hasattr(os, "symlink"):
+        pytest.skip("os.symlink not available")
+    try:
+        project = tmp_path / "proj"
+        (project / "Assets").mkdir(parents=True)
+        (project / "ProjectSettings").mkdir()
+        secret = tmp_path / "secret.txt"
+        secret.write_text("secret", encoding="utf-8")
+        link = project / "Assets" / "escape.link"
+        os.symlink(secret, link)
+    except OSError:
+        pytest.skip("symlink not permitted")
+
+    with pytest.raises(PermissionError):
+        safe_path(project, "Assets/escape.link")

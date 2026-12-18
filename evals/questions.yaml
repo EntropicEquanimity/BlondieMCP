@@ -1,0 +1,361 @@
+# Hand-checked expectations; raw_files are what a plain-file agent would read in full.
+questions:
+  - id: td-01
+    project: TowerDefense
+    question: Which scenes are in the editor build settings and enabled?
+    tool_call:
+      tool: project_overview
+      args: {}
+    raw_files:
+      - ProjectSettings/EditorBuildSettings.asset
+    expected:
+      contains: ["Main.unity", "Menu.unity", '"enabled": true']
+      not_contains: ["Level1.unity"]
+
+  - id: td-02
+    project: TowerDefense
+    question: What Unity editor version does the project use?
+    tool_call:
+      tool: project_overview
+      args: {}
+    raw_files:
+      - ProjectSettings/ProjectVersion.txt
+    expected:
+      contains: ["2022.3.10f1"]
+
+  - id: td-03
+    project: TowerDefense
+    question: How many scene assets are indexed?
+    tool_call:
+      tool: project_overview
+      args: {}
+    raw_files:
+      - Assets/Scenes/Main.unity
+      - Assets/Scenes/Main.unity.meta
+      - Assets/Scenes/Menu.unity
+      - Assets/Scenes/Menu.unity.meta
+    expected:
+      contains: ['"scene": 2']
+
+  - id: td-04
+    project: TowerDefense
+    question: List prefabs whose names match Enemy.
+    tool_call:
+      tool: find_assets
+      args: {name_pattern: "*Enemy*", type: prefab}
+    raw_files:
+      - Assets/Prefabs/Enemy.prefab.meta
+      - Assets/Prefabs/Enemy_Fast.prefab.meta
+    expected:
+      contains: ["Assets/Prefabs/Enemy.prefab", "Assets/Prefabs/Enemy_Fast.prefab"]
+
+  - id: td-05
+    project: TowerDefense
+    question: Describe the GameObject hierarchy in Main.unity.
+    tool_call:
+      tool: scene_tree
+      args: {scene: Assets/Scenes/Main.unity}
+    raw_files:
+      - Assets/Scenes/Main.unity
+    expected:
+      contains: ["Level", "Spawner", "PlacedTower"]
+
+  - id: td-06
+    project: TowerDefense
+    question: What enemy prefab does the Spawner reference?
+    tool_call:
+      tool: object_detail
+      args: {file: Assets/Scenes/Main.unity, object: Level/Spawner}
+    raw_files:
+      - Assets/Scenes/Main.unity
+      - Assets/Prefabs/Enemy.prefab.meta
+    expected:
+      contains: ["EnemySpawner", "Assets/Prefabs/Enemy.prefab"]
+
+  - id: td-07
+    project: TowerDefense
+    question: What components are on PlacedTower in Main.unity?
+    tool_call:
+      tool: object_detail
+      args: {file: Assets/Scenes/Main.unity, object: PlacedTower}
+    raw_files:
+      - Assets/Scenes/Main.unity
+    expected:
+      contains: ["TowerController", "PlacedTower", "deadbeef", "MISSING"]
+
+  - id: td-08
+    project: TowerDefense
+    question: What prefab is Enemy_Fast a variant of?
+    tool_call:
+      tool: prefab_info
+      args: {prefab: Assets/Prefabs/Enemy_Fast.prefab}
+    raw_files:
+      - Assets/Prefabs/Enemy_Fast.prefab
+      - Assets/Prefabs/Enemy.prefab.meta
+    expected:
+      contains: ['"variant_of": "Assets/Prefabs/Enemy.prefab"']
+
+  - id: td-09
+    project: TowerDefense
+    question: Which nested prefab does Projectile use?
+    tool_call:
+      tool: prefab_info
+      args: {prefab: Assets/Prefabs/Projectile.prefab}
+    raw_files:
+      - Assets/Prefabs/Projectile.prefab
+      - Assets/Prefabs/Core.prefab.meta
+    expected:
+      contains: ["Assets/Prefabs/Core.prefab"]
+
+  - id: td-10
+    project: TowerDefense
+    question: Where is the Enemy prefab instantiated or referenced?
+    tool_call:
+      tool: prefab_info
+      args: {prefab: Assets/Prefabs/Enemy.prefab}
+    raw_files:
+      - Assets/Prefabs/Enemy.prefab
+      - Assets/Scenes/Main.unity
+      - Assets/Prefabs/Enemy_Fast.prefab
+    expected:
+      contains: ["Assets/Scenes/Main.unity", "Assets/Prefabs/Enemy_Fast.prefab"]
+
+  - id: td-11
+    project: TowerDefense
+    question: What is moveSpeed on EnemyConfig_Normal?
+    tool_call:
+      tool: scriptable_object
+      args: {asset: Assets/Data/EnemyConfig_Normal.asset}
+    raw_files:
+      - Assets/Data/EnemyConfig_Normal.asset
+      - Assets/Scripts/Health.cs.meta
+    expected:
+      contains: ['"moveSpeed": 2', "EnemyConfig_Normal"]
+
+  - id: td-12
+    project: TowerDefense
+    question: What are the baseCost and upgradeCost on TowerConfig?
+    tool_call:
+      tool: scriptable_object
+      args: {asset: Assets/Data/TowerConfig.asset}
+    raw_files:
+      - Assets/Data/TowerConfig.asset
+    expected:
+      contains: ['"baseCost": 100', '"upgradeCost": 75']
+
+  - id: td-13
+    project: TowerDefense
+    question: Which files reference the TowerBase material?
+    tool_call:
+      tool: find_references
+      args: {target: Assets/Materials/TowerBase.mat}
+    raw_files:
+      - Assets/Materials/TowerBase.mat.meta
+      - Assets/Prefabs/Tower.prefab
+    expected:
+      contains: ["ee110011000000010000000000000001", "Assets/Prefabs/Tower.prefab"]
+
+  - id: td-14
+    project: TowerDefense
+    question: What missing scripts and broken guids are in Main.unity?
+    tool_call:
+      tool: missing_references
+      args: {scene: Assets/Scenes/Main.unity}
+    raw_files:
+      - Assets/Scenes/Main.unity
+    expected:
+      contains: ["PlacedTower", "deadbeef", "11111111111111111111111111111111"]
+      not_contains: ["cccc0001000000010000000000000001"]
+
+  - id: td-15
+    project: TowerDefense
+    question: Where is the Health script used?
+    tool_call:
+      tool: script_usage
+      args: {class_name: Health}
+    raw_files:
+      - Assets/Scripts/Health.cs
+      - Assets/Scripts/Health.cs.meta
+      - Assets/Prefabs/Enemy.prefab
+    expected:
+      contains: ["Assets/Scripts/Health.cs", "Assets/Prefabs/Enemy.prefab", "Enemy"]
+
+  - id: td-16
+    project: TowerDefense
+    question: Where is TowerController used?
+    tool_call:
+      tool: script_usage
+      args: {class_name: TowerController}
+    raw_files:
+      - Assets/Scripts/TowerController.cs
+      - Assets/Prefabs/Tower.prefab
+      - Assets/Scenes/Main.unity
+    expected:
+      contains: ["Assets/Prefabs/Tower.prefab", "Main.unity", "PlacedTower"]
+
+  - id: td-17
+    project: TowerDefense
+    question: List all C# scripts under Assets/Scripts.
+    tool_call:
+      tool: find_assets
+      args: {type: script, folder: Assets/Scripts}
+    raw_files:
+      - Assets/Scripts/Health.cs.meta
+      - Assets/Scripts/TowerController.cs.meta
+      - Assets/Scripts/EnemySpawner.cs.meta
+    expected:
+      contains:
+        - Assets/Scripts/Health.cs
+        - Assets/Scripts/TowerController.cs
+        - Assets/Scripts/EnemySpawner.cs
+
+  - id: td-18
+    project: TowerDefense
+    question: What is the range field on the Tower prefab root?
+    tool_call:
+      tool: object_detail
+      args: {file: Assets/Prefabs/Tower.prefab, object: Tower}
+    raw_files:
+      - Assets/Prefabs/Tower.prefab
+    expected:
+      contains: ['"range": 12', "TowerController"]
+
+  - id: td-19
+    project: TowerDefense
+    question: Does Enemy use a PackageCache-resident script without counting it missing?
+    tool_call:
+      tool: object_detail
+      args: {file: Assets/Prefabs/Enemy.prefab, object: Enemy}
+    raw_files:
+      - Assets/Prefabs/Enemy.prefab
+      - Library/PackageCache/com.blondie.fixturesupport@0.1.0/Runtime/PackageDiagnostics.cs.meta
+    expected:
+      contains: ["PackageDiagnostics", "diagnosticLevel"]
+      not_contains: ["Script MISSING(cccc"]
+
+  - id: td-20
+    project: TowerDefense
+    question: What material does the Tower prefab use for accentMaterial?
+    tool_call:
+      tool: object_detail
+      args: {file: Assets/Prefabs/Tower.prefab, object: Tower}
+    raw_files:
+      - Assets/Prefabs/Tower.prefab
+      - Assets/Materials/TowerBase.mat.meta
+    expected:
+      contains: ["Assets/Materials/TowerBase.mat", "accentMaterial"]
+
+  - id: pm-01
+    project: PlatformerMini
+    question: Which scene is in the build settings?
+    tool_call:
+      tool: project_overview
+      args: {}
+    raw_files:
+      - ProjectSettings/EditorBuildSettings.asset
+    expected:
+      contains: ["Assets/Scenes/Level1.unity"]
+
+  - id: pm-02
+    project: PlatformerMini
+    question: Does Level1 show a prefab instance named Player_Instance?
+    tool_call:
+      tool: scene_tree
+      args: {scene: Assets/Scenes/Level1.unity}
+    raw_files:
+      - Assets/Scenes/Level1.unity
+    expected:
+      contains: ["Player_Instance", "overrides", "Assets/Prefabs/Player.prefab"]
+
+  - id: pm-03
+    project: PlatformerMini
+    question: How many prefab overrides does Player_Instance have in the scene?
+    tool_call:
+      tool: object_detail
+      args: {file: Assets/Scenes/Level1.unity, object: Player_Instance}
+    raw_files:
+      - Assets/Scenes/Level1.unity
+      - Assets/Prefabs/Player.prefab
+    expected:
+      contains: ['"prefab_overrides": 3', "Assets/Prefabs/Player.prefab"]
+
+  - id: pm-04
+    project: PlatformerMini
+    question: What is levelName on Level1Data?
+    tool_call:
+      tool: scriptable_object
+      args: {asset: Assets/Data/Level1Data.asset}
+    raw_files:
+      - Assets/Data/Level1Data.asset
+    expected:
+      contains: ["Forest Start", "LevelData"]
+
+  - id: pm-05
+    project: PlatformerMini
+    question: What happens when parsing the binary tileset asset?
+    tool_call:
+      tool: scriptable_object
+      args: {asset: Assets/Art/Tileset.binary.asset}
+    raw_files:
+      - Assets/Art/Tileset.binary.asset
+    expected:
+      contains: ["binary serialization"]
+
+  - id: pm-06
+    project: PlatformerMini
+    question: Find the Player prefab asset.
+    tool_call:
+      tool: find_assets
+      args: {name_pattern: Player, type: prefab}
+    raw_files:
+      - Assets/Prefabs/Player.prefab.meta
+    expected:
+      contains: ["Assets/Prefabs/Player.prefab"]
+
+  - id: pm-07
+    project: PlatformerMini
+    question: Which physics components are on the Player prefab?
+    tool_call:
+      tool: prefab_info
+      args: {prefab: Assets/Prefabs/Player.prefab}
+    raw_files:
+      - Assets/Prefabs/Player.prefab
+    expected:
+      contains: ["Rigidbody2D", "BoxCollider2D", "PlayerMovement"]
+
+  - id: pm-08
+    project: PlatformerMini
+    question: Where is PlayerMovement used?
+    tool_call:
+      tool: script_usage
+      args: {class_name: PlayerMovement}
+    raw_files:
+      - Assets/Scripts/PlayerMovement.cs
+      - Assets/Prefabs/Player.prefab
+      - Assets/Scenes/Level1.unity
+    expected:
+      contains: ["Assets/Prefabs/Player.prefab", "Player"]
+
+  - id: pm-09
+    project: PlatformerMini
+    question: Are there missing references in Level1.unity?
+    tool_call:
+      tool: missing_references
+      args: {scene: Assets/Scenes/Level1.unity}
+    raw_files:
+      - Assets/Scenes/Level1.unity
+    expected:
+      contains: ['"files": []']
+      not_contains: ["missing_scripts", "missing_guids"]
+
+  - id: pm-10
+    project: PlatformerMini
+    question: What files reference the Player prefab?
+    tool_call:
+      tool: find_references
+      args: {target: Assets/Prefabs/Player.prefab}
+    raw_files:
+      - Assets/Prefabs/Player.prefab.meta
+      - Assets/Scenes/Level1.unity
+    expected:
+      contains: ["Assets/Scenes/Level1.unity", "b3000000000000010000000000000001"]
