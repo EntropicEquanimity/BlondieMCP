@@ -45,7 +45,7 @@ def run_tool(index: ProjectIndex, tool_call: dict[str, Any], *, max_chars: int =
 def read_raw_files(project_root: Path, rel_paths: list[str]) -> str:
     chunks: list[str] = []
     for rel in rel_paths:
-        path = project_root / rel.replace("/", "\\")
+        path = project_root / rel
         if not path.is_file():
             chunks.append(f"[[missing file: {rel}]]")
             continue
