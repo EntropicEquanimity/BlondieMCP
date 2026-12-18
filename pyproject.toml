@@ -5,13 +5,27 @@ build-backend = "hatchling.build"
 [project]
 name = "blondie-mcp"
 version = "0.1.0"
-description = "Read-only Unity YAML MCP server"
+description = "Read-only MCP server that lets AI agents understand a Unity project from its YAML files, no Editor needed."
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = [
-    "mcp",
-    "pyyaml",
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "EntropicEquanimity" }]
+keywords = ["mcp", "unity", "yaml", "ai-agents", "model-context-protocol", "gamedev"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development",
 ]
+dependencies = [
+    "mcp>=2",
+    "pyyaml>=6",
+]
+
+[project.urls]
+Homepage = "https://github.com/EntropicEquanimity/BlondieMCP"
+Issues = "https://github.com/EntropicEquanimity/BlondieMCP/issues"
 
 [project.optional-dependencies]
 dev = ["pytest"]
@@ -20,13 +34,12 @@ evals = ["tiktoken", "anthropic"]
 [project.scripts]
 blondie-mcp = "blondie_mcp.server:main"
 blondie = "blondie_mcp.cli:main"
-blondie-evals = "evals.run:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/blondie_mcp", "evals"]
+packages = ["src/blondie_mcp"]
 
 [tool.hatch.build.targets.sdist]
-only-include = ["src/blondie_mcp"]
+only-include = ["src/blondie_mcp", "README.md", "LICENSE", "pyproject.toml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

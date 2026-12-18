@@ -39,18 +39,12 @@ Every answer is size-capped (`max_chars`, default 6000) and ends with a `more_av
 
 ## Setup
 
-Requires Python 3.12+. Until it is on PyPI, install from the repo:
-
-```powershell
-git clone https://github.com/EntropicEquanimity/BlondieMCP
-cd BlondieMCP
-uv venv; uv pip install -e .
-```
+Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/). No install step: `uvx` fetches it from PyPI on first run.
 
 **Claude Code**
 
 ```powershell
-claude mcp add blondie -- D:\path\to\BlondieMCP\.venv\Scripts\blondie-mcp.exe --project D:\path\to\UnityProject
+claude mcp add blondie -- uvx blondie-mcp --project D:\path\to\UnityProject
 ```
 
 **Other MCP clients** (Claude Desktop, Cursor, ...): add a stdio server
@@ -59,8 +53,8 @@ claude mcp add blondie -- D:\path\to\BlondieMCP\.venv\Scripts\blondie-mcp.exe --
 {
   "mcpServers": {
     "blondie": {
-      "command": "D:\\path\\to\\BlondieMCP\\.venv\\Scripts\\blondie-mcp.exe",
-      "args": ["--project", "D:\\path\\to\\UnityProject"]
+      "command": "uvx",
+      "args": ["blondie-mcp", "--project", "D:\\path\\to\\UnityProject"]
     }
   }
 }
@@ -77,7 +71,7 @@ The project can also be given with the `UNITY_PROJECT` environment variable. A C
 
 ## Evals
 
-One command runs the offline evals: `python -m evals.run` (install with `uv pip install -e ".[evals,dev]"`). Raw results are in [`evals/results/`](evals/results). Every result file records date, model ids, tokenizer and sample size.
+One command runs the offline evals from a repo checkout: `python -m evals.run` (install with `uv pip install -e ".[evals,dev]"`). The evals are not part of the PyPI package. Raw results are in [`evals/results/`](evals/results). Every result file records date, model ids, tokenizer and sample size.
 
 ### Token savings and accuracy (fixtures, 2026-12-18)
 
