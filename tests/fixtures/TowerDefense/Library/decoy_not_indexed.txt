@@ -1,0 +1,1 @@
+This Library file must not appear in the GUID index.

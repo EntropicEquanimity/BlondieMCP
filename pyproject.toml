@@ -1,0 +1,30 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "blondie-mcp"
+version = "0.1.0"
+description = "Read-only Unity YAML MCP server"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "mcp",
+    "pyyaml",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.scripts]
+blondie-mcp = "blondie_mcp.server:main"
+blondie = "blondie_mcp.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/blondie_mcp"]
+
+[tool.hatch.build.targets.sdist]
+only-include = ["src/blondie_mcp"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
