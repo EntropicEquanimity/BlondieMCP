@@ -1,5 +1,199 @@
-"""MCP server entry point (Stage 2+)."""
+"""MCP stdio server exposing Blondie Unity tools."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from typing import Any
+
+from mcp.server.mcpserver import MCPServer
+
+from blondie_mcp.index import ProjectIndex
+from blondie_mcp.paths import find_project_root
+from blondie_mcp import tools as T
+
+_server: MCPServer | None = None
+_index: ProjectIndex | None = None
+
+
+def _get_index() -> ProjectIndex:
+    global _index
+    if _index is None:
+        raise RuntimeError("Project index not initialised")
+    _index.refresh()
+    return _index
+
+
+def _format_result(result: Any) -> str:
+    if isinstance(result, str):
+        return result
+    return json.dumps(result, separators=(",", ":"), ensure_ascii=False)
+
+
+def create_server() -> MCPServer:
+    global _server
+    mcp = MCPServer(
+        name="blondie-mcp",
+        instructions=(
+            "Read-only Unity project inspection. Use project_overview first, then narrow with "
+            "find_assets, scene_tree, prefab_info, object_detail, and reference/script tools."
+        ),
+    )
+
+    @mcp.tool(
+        name="project_overview",
+        description=(
+            "Start here for a new Unity project: editor version, UPM packages, build scenes, "
+            "and asset counts by type. No file args."
+        ),
+        structured_output=False,
+    )
+    def project_overview(max_chars: int = T.DEFAULT_MAX_CHARS) -> str:
+        return _format_result(T.project_overview(_get_index(), max_chars=max_chars))
+
+    @mcp.tool(
+        name="find_assets",
+        description=(
+            "Search indexed assets by filename substring/glob, optional type (scene, prefab, script, ...), "
+            "and folder under Assets/. Returns paths and guids."
+        ),
+        structured_output=False,
+    )
+    def find_assets(
+        name_pattern: str | None = None,
+        type: str | None = None,
+        folder: str | None = None,
+        max_chars: int = T.DEFAULT_MAX_CHARS,
+    ) -> str:
+        return _format_result(
+            T.find_assets(
+                _get_index(),
+                name_pattern=name_pattern,
+                type=type,
+                folder=folder,
+                max_chars=max_chars,
+            )
+        )
+
+    @mcp.tool(
+        name="scene_tree",
+        description=(
+            "Indented hierarchy for one scene (.unity path). Use depth or path_filter to limit size. "
+            "Shows components and prefab instances per GameObject."
+        ),
+        structured_output=False,
+    )
+    def scene_tree(
+        scene: str,
+        depth: int | None = None,
+        path_filter: str | None = None,
+        max_chars: int = T.DEFAULT_MAX_CHARS,
+    ) -> str:
+        return _format_result(
+            T.scene_tree(
+                _get_index(),
+                scene,
+                depth=depth,
+                path_filter=path_filter,
+                max_chars=max_chars,
+            )
+        )
+
+    @mcp.tool(
+        name="object_detail",
+        description=(
+            "Serialized fields for one GameObject in a scene or prefab file. "
+            "`object` is name, hierarchy path (A/B/C), or &fileID."
+        ),
+        structured_output=False,
+    )
+    def object_detail(
+        file: str,
+        object: str,
+        max_chars: int = T.DEFAULT_MAX_CHARS,
+    ) -> str:
+        return _format_result(
+            T.object_detail(_get_index(), file, object, max_chars=max_chars)
+        )
+
+    @mcp.tool(
+        name="prefab_info",
+        description=(
+            "Prefab structure: hierarchy lines, variant source, nested prefabs, override counts, "
+            "and used_in (scenes/prefabs referencing this prefab guid)."
+        ),
+        structured_output=False,
+    )
+    def prefab_info(prefab: str, max_chars: int = T.DEFAULT_MAX_CHARS) -> str:
+        return _format_result(T.prefab_info(_get_index(), prefab, max_chars=max_chars))
+
+    @mcp.tool(
+        name="scriptable_object",
+        description=(
+            "Fields for a ScriptableObject or serialized .asset with a MonoBehaviour root. "
+            "Script class and references are resolved to paths/names."
+        ),
+        structured_output=False,
+    )
+    def scriptable_object(asset: str, max_chars: int = T.DEFAULT_MAX_CHARS) -> str:
+        return _format_result(T.scriptable_object(_get_index(), asset, max_chars=max_chars))
+
+    @mcp.tool(
+        name="find_references",
+        description=(
+            "Where an asset is referenced: pass project path or 32-char guid. "
+            "Scans YAML assets; lists files and GameObject names when known."
+        ),
+        structured_output=False,
+    )
+    def find_references(target: str, max_chars: int = T.DEFAULT_MAX_CHARS) -> str:
+        return _format_result(T.find_references(_get_index(), target, max_chars=max_chars))
+
+    @mcp.tool(
+        name="missing_references",
+        description=(
+            "Project health: missing MonoBehaviour scripts and guid references not in the index. "
+            "Optional scene= path to scope to one scene."
+        ),
+        structured_output=False,
+    )
+    def missing_references(
+        scene: str | None = None,
+        max_chars: int = T.DEFAULT_MAX_CHARS,
+    ) -> str:
+        return _format_result(
+            T.missing_references(_get_index(), scene=scene, max_chars=max_chars)
+        )
+
+    @mcp.tool(
+        name="script_usage",
+        description=(
+            "Find a C# script by class name (e.g. Health): path, guid, and every scene/prefab/asset "
+            "that references it, with GameObject names when applicable."
+        ),
+        structured_output=False,
+    )
+    def script_usage(class_name: str, max_chars: int = T.DEFAULT_MAX_CHARS) -> str:
+        return _format_result(T.script_usage(_get_index(), class_name, max_chars=max_chars))
+
+    _server = mcp
+    return mcp
 
 
 def main() -> None:
-    print("not implemented")
+    global _index
+    parser = argparse.ArgumentParser(description="BlondieMCP Unity read-only server")
+    parser.add_argument(
+        "--project",
+        type=str,
+        default=None,
+        help="Unity project root (or set UNITY_PROJECT)",
+    )
+    args = parser.parse_args()
+    project_arg = args.project or os.environ.get("UNITY_PROJECT")
+    if not project_arg:
+        raise SystemExit("Unity project root required: --project or UNITY_PROJECT")
+    root = find_project_root(project_arg)
+    _index = ProjectIndex(root)
+    create_server().run(transport="stdio")

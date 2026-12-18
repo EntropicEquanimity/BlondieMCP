@@ -66,7 +66,7 @@ class ParsedFile:
                 scene_roots = list(doc.data.get("m_Roots", []))
         root_transforms = {rid for rid in scene_roots if isinstance(rid, int)}
         for go in self.game_objects:
-            if go.stripped:
+            if go.stripped and not go.is_prefab_instance:
                 continue
             if root_transforms:
                 if go.transform_file_id in root_transforms:
@@ -109,6 +109,7 @@ def build_model(
                 gid = int(go_ref.get("fileID", 0))
                 if gid:
                     transform_to_go[doc.file_id] = gid
+    _link_stripped_transforms(docs, transform_to_go)
 
     game_objects: list[GameObjectInfo] = []
     prefab_instances: list[PrefabInstanceInfo] = []
@@ -185,6 +186,30 @@ def build_model(
         is_variant_root=_looks_like_variant(docs),
         variant_source=variant_source,
     )
+
+
+def _link_stripped_transforms(docs: list[Doc], transform_to_go: dict[int, int]) -> None:
+    """Map stripped transforms to stripped GameObjects via shared PrefabInstance."""
+    go_by_pi: dict[int, int] = {}
+    for doc in docs:
+        if doc.class_id != 1 or not doc.stripped:
+            continue
+        inst = doc.data.get("m_PrefabInstance", {})
+        if isinstance(inst, dict):
+            pi_fid = int(inst.get("fileID", 0))
+            if pi_fid:
+                go_by_pi[pi_fid] = doc.file_id
+    for doc in docs:
+        if doc.class_id not in (4, 224) or not doc.stripped:
+            continue
+        if doc.file_id in transform_to_go:
+            continue
+        inst = doc.data.get("m_PrefabInstance", {})
+        if isinstance(inst, dict):
+            pi_fid = int(inst.get("fileID", 0))
+            go_id = go_by_pi.get(pi_fid)
+            if go_id:
+                transform_to_go[doc.file_id] = go_id
 
 
 def _looks_like_variant(docs: list[Doc]) -> bool:
@@ -282,20 +307,41 @@ def _link_prefab_instance(
         return
     root_go_id: int | None = None
     for doc in docs:
-        if doc.class_id not in (4, 224):
-            continue
-        inst_ref = doc.data.get("m_PrefabInstance", {})
-        if isinstance(inst_ref, dict) and int(inst_ref.get("fileID", 0)) == pi.file_id:
-            root_go_id = transform_to_go.get(doc.file_id)
-            break
-    if root_go_id is None and go_by_id:
-        root_go_id = next(iter(go_by_id))
+        if doc.class_id == 1:
+            inst_ref = doc.data.get("m_PrefabInstance", {})
+            if isinstance(inst_ref, dict) and int(inst_ref.get("fileID", 0)) == pi.file_id:
+                root_go_id = doc.file_id
+                break
+    if root_go_id is None:
+        for doc in docs:
+            if doc.class_id not in (4, 224):
+                continue
+            inst_ref = doc.data.get("m_PrefabInstance", {})
+            if isinstance(inst_ref, dict) and int(inst_ref.get("fileID", 0)) == pi.file_id:
+                root_go_id = transform_to_go.get(doc.file_id)
+                break
     go = go_by_id.get(root_go_id) if root_go_id else None
     if go is None:
         return
     go.is_prefab_instance = True
     go.prefab_source = pi.source_prefab
     go.prefab_override_count = pi.modification_count
+    _apply_name_override(prefab_doc, go)
+
+
+def _apply_name_override(prefab_doc: Doc, go: GameObjectInfo) -> None:
+    mods = prefab_doc.data.get("m_Modification", {})
+    if not isinstance(mods, dict):
+        return
+    modifications = mods.get("m_Modifications", [])
+    if not isinstance(modifications, list):
+        return
+    for mod in modifications:
+        if not isinstance(mod, dict):
+            continue
+        if mod.get("propertyPath") == "m_Name" and mod.get("value") is not None:
+            go.name = str(mod["value"])
+            break
 
 
 def format_go_line(go: GameObjectInfo, index: ProjectIndex | None = None) -> str:
