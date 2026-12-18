@@ -6,7 +6,14 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from blondie_mcp.index import BUILTIN_GUIDS
 from blondie_mcp.yamlparse import CLASS_NAMES, parse_unity_file
+
+_BUILTIN_LABELS: dict[str, str] = {
+    "0000000000000000d000000000000000": "Unity built-in (library)",
+    "0000000000000000e000000000000000": "Unity built-in (editor)",
+    "0000000000000000f000000000000000": "Unity built-in (resources)",
+}
 
 if TYPE_CHECKING:
     from blondie_mcp.index import ProjectIndex
@@ -59,9 +66,12 @@ def _resolve_ids(
         return "null"
 
     if guid:
+        g = guid.lower()
+        if g in BUILTIN_GUIDS:
+            return _BUILTIN_LABELS.get(g, "Unity built-in")
         if index is None:
             return f"guid:{guid}"
-        path = index.guid_to_path.get(guid)
+        path = index.guid_to_path.get(g)
         if path is None:
             return f"MISSING({guid})"
         return path
@@ -86,7 +96,10 @@ def script_label(guid: str, index: ProjectIndex) -> str:
     """Resolve a MonoBehaviour script guid to ``Script <Name>``."""
     if not guid or guid == "0" * 32:
         return "Script MISSING"
-    path = index.guid_to_path.get(guid.lower())
+    g = guid.lower()
+    if g in BUILTIN_GUIDS:
+        return "Script MISSING(builtin)"
+    path = index.guid_to_path.get(g)
     if path is None:
         return f"Script MISSING({guid})"
     class_name = _script_class_name(path, index)

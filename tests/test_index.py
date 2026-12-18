@@ -15,9 +15,34 @@ def test_guid_map_tower_defense():
     assert "fa11deadc0de00000000000000000001" not in index.guid_to_path
 
 
-def test_library_meta_not_indexed():
+def test_library_meta_not_indexed_except_package_cache():
     index = ProjectIndex(FIXTURES / "TowerDefense")
-    assert not any("Library/" in p for p in index.path_to_guid)
+    library_paths = [p for p in index.path_to_guid if p.startswith("Library/")]
+    assert all(p.startswith("Library/PackageCache/") for p in library_paths)
+    assert "fa11deadc0de00000000000000000001" not in index.guid_to_path
+
+
+def test_package_cache_guid_resolvable_not_in_find_assets():
+    from blondie_mcp import tools as T
+
+    index = ProjectIndex(FIXTURES / "TowerDefense")
+    pkg_guid = "cccc0001000000010000000000000001"
+    assert pkg_guid in index.guid_to_path
+    assert index.guid_source[pkg_guid] == "package"
+    assert "PackageDiagnostics" in index.guid_to_path[pkg_guid]
+    assets = T.find_assets(index, type="script")["assets"]
+    assert not any(pkg_guid == a["guid"] for a in assets)
+
+
+def test_builtin_shader_guid_not_missing_in_material_scan():
+    from blondie_mcp import tools as T
+
+    index = ProjectIndex(FIXTURES / "TowerDefense")
+    out = T.missing_references(index, scene=None, max_chars=20000)
+    all_missing = []
+    for entry in out.get("files", []):
+        all_missing.extend(entry.get("missing_guids", []))
+    assert "0000000000000000f000000000000000" not in all_missing
 
 
 def test_asset_type_lists():

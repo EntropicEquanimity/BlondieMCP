@@ -1,0 +1,280 @@
+{
+  "date": "2026-12-18",
+  "tokenizer": "cl100k_base",
+  "note": "tiktoken proxy; not necessarily the model tokenizer",
+  "sample_size": 30,
+  "accuracy": 1.0,
+  "median_token_savings_ratio": 10.054166666666667,
+  "questions": [
+    {
+      "id": "td-01",
+      "project": "TowerDefense",
+      "tokens_tool": 148,
+      "tokens_raw": 133,
+      "ratio": 0.8986486486486487,
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "td-02",
+      "project": "TowerDefense",
+      "tokens_tool": 148,
+      "tokens_raw": 44,
+      "ratio": 0.2972972972972973,
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "td-03",
+      "project": "TowerDefense",
+      "tokens_tool": 148,
+      "tokens_raw": 3939,
+      "ratio": 26.614864864864863,
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "td-04",
+      "project": "TowerDefense",
+      "tokens_tool": 80,
+      "tokens_raw": 92,
+      "ratio": 1.15,
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "td-05",
+      "project": "TowerDefense",
+      "tokens_tool": 40,
+      "tokens_raw": 3427,
+      "ratio": 85.675,
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "td-06",
+      "project": "TowerDefense",
+      "tokens_tool": 64,
+      "tokens_raw": 3474,
+      "ratio": 54.28125,
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "td-07",
+      "project": "TowerDefense",
+      "tokens_tool": 99,
+      "tokens_raw": 3427,
+      "ratio": 34.61616161616162,
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "td-08",
+      "project": "TowerDefense",
+      "tokens_tool": 101,
+      "tokens_raw": 538,
+      "ratio": 5.326732673267327,
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "td-09",
+      "project": "TowerDefense",
+      "tokens_tool": 103,
+      "tokens_raw": 753,
+      "ratio": 7.310679611650485,
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "td-10",
+      "project": "TowerDefense",
+      "tokens_tool": 97,
+      "tokens_raw": 4623,
+      "ratio": 47.65979381443299,
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "td-11",
+      "project": "TowerDefense",
+      "tokens_tool": 44,
+      "tokens_raw": 258,
+      "ratio": 5.863636363636363,
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "td-12",
+      "project": "TowerDefense",
+      "tokens_tool": 43,
+      "tokens_raw": 177,
+      "ratio": 4.116279069767442,
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "td-13",
+      "project": "TowerDefense",
+      "tokens_tool": 53,
+      "tokens_raw": 623,
+      "ratio": 11.754716981132075,
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "td-14",
+      "project": "TowerDefense",
+      "tokens_tool": 87,
+      "tokens_raw": 3427,
+      "ratio": 39.39080459770115,
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "td-15",
+      "project": "TowerDefense",
+      "tokens_tool": 89,
+      "tokens_raw": 810,
+      "ratio": 9.101123595505618,
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "td-16",
+      "project": "TowerDefense",
+      "tokens_tool": 99,
+      "tokens_raw": 4020,
+      "ratio": 40.60606060606061,
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "td-17",
+      "project": "TowerDefense",
+      "tokens_tool": 121,
+      "tokens_raw": 237,
+      "ratio": 1.9586776859504131,
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "td-18",
+      "project": "TowerDefense",
+      "tokens_tool": 60,
+      "tokens_raw": 566,
+      "ratio": 9.433333333333334,
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "td-19",
+      "project": "TowerDefense",
+      "tokens_tool": 80,
+      "tokens_raw": 778,
+      "ratio": 9.725,
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "td-20",
+      "project": "TowerDefense",
+      "tokens_tool": 60,
+      "tokens_raw": 623,
+      "ratio": 10.383333333333333,
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "pm-01",
+      "project": "PlatformerMini",
+      "tokens_tool": 135,
+      "tokens_raw": 100,
+      "ratio": 0.7407407407407407,
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "pm-02",
+      "project": "PlatformerMini",
+      "tokens_tool": 20,
+      "tokens_raw": 943,
+      "ratio": 47.15,
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "pm-03",
+      "project": "PlatformerMini",
+      "tokens_tool": 54,
+      "tokens_raw": 2018,
+      "ratio": 37.370370370370374,
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "pm-04",
+      "project": "PlatformerMini",
+      "tokens_tool": 46,
+      "tokens_raw": 174,
+      "ratio": 3.782608695652174,
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "pm-05",
+      "project": "PlatformerMini",
+      "tokens_tool": 7,
+      "tokens_raw": 18,
+      "ratio": 2.5714285714285716,
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "pm-06",
+      "project": "PlatformerMini",
+      "tokens_tool": 41,
+      "tokens_raw": 46,
+      "ratio": 1.1219512195121952,
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "pm-07",
+      "project": "PlatformerMini",
+      "tokens_tool": 81,
+      "tokens_raw": 1075,
+      "ratio": 13.271604938271604,
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "pm-08",
+      "project": "PlatformerMini",
+      "tokens_tool": 62,
+      "tokens_raw": 2051,
+      "ratio": 33.08064516129032,
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "pm-09",
+      "project": "PlatformerMini",
+      "tokens_tool": 5,
+      "tokens_raw": 943,
+      "ratio": 188.6,
+      "pass": true,
+      "failures": []
+    },
+    {
+      "id": "pm-10",
+      "project": "PlatformerMini",
+      "tokens_tool": 56,
+      "tokens_raw": 989,
+      "ratio": 17.660714285714285,
+      "pass": true,
+      "failures": []
+    }
+  ]
+}

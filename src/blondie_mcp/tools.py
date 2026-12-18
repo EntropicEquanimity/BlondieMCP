@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from blondie_mcp.index import AssetType, ProjectIndex
+from blondie_mcp.index import AssetType, ProjectIndex, is_resolvable_guid
 from blondie_mcp.model import (
     ParsedFile,
     collect_missing_scripts,
@@ -78,7 +78,7 @@ def find_assets(
 
     folder_norm = folder.replace("\\", "/").strip("/") if folder else None
     results: list[dict[str, str]] = []
-    for path, guid in sorted(index.path_to_guid.items()):
+    for path, guid in index.project_path_to_guid_items():
         if asset_type and _classify_path(path) != asset_type:
             continue
         if folder_norm and not (path == folder_norm or path.startswith(folder_norm + "/")):
@@ -322,7 +322,7 @@ def missing_references(
         seen: set[str] = set()
         for m in _GUID_IN_TEXT.finditer(text):
             g = m.group(1).lower()
-            if g in index.guid_to_path or g in seen:
+            if is_resolvable_guid(g, index) or g in seen:
                 continue
             seen.add(g)
             issues["missing_guids"].append(g)

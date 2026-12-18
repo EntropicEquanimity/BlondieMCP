@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from blondie_mcp.index import ProjectIndex
+from blondie_mcp.index import ProjectIndex, is_resolvable_guid
 from blondie_mcp.resolve import format_reference, script_label
 from blondie_mcp.yamlparse import Doc, parse_unity_file, parse_unity_yaml
 
@@ -378,7 +378,7 @@ def collect_missing_scripts(parsed: ParsedFile, index: ProjectIndex) -> list[dic
             if not guid or guid == "0" * 32:
                 missing.append({"game_object": go.name, "component_file_id": comp.file_id, "reason": "zero_guid"})
                 continue
-            if guid not in index.guid_to_path:
+            if not is_resolvable_guid(guid, index):
                 missing.append({"game_object": go.name, "component_file_id": comp.file_id, "guid": guid, "reason": "not_in_map"})
     return missing
 

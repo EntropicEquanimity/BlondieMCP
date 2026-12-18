@@ -1,0 +1,1 @@
+"""Offline fixture evals and optional agent benchmarks for BlondieMCP."""

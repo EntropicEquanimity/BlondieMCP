@@ -15,16 +15,19 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest"]
+evals = ["tiktoken", "anthropic"]
 
 [project.scripts]
 blondie-mcp = "blondie_mcp.server:main"
 blondie = "blondie_mcp.cli:main"
+blondie-evals = "evals.run:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/blondie_mcp"]
+packages = ["src/blondie_mcp", "evals"]
 
 [tool.hatch.build.targets.sdist]
 only-include = ["src/blondie_mcp"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]

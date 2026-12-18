@@ -1,0 +1,95 @@
+tasks:
+  - id: agent-01
+    project: TowerDefense
+    prompt: |
+      In this Unity project, what GameObjects are direct children of Level in Assets/Scenes/Main.unity?
+      Answer with the object names only in a short sentence.
+    success_contains: ["Spawner", "PlacedTower"]
+
+  - id: agent-02
+    project: TowerDefense
+    prompt: |
+      Which scenes are enabled in the editor build settings?
+      List their asset paths.
+    success_contains: ["Assets/Scenes/Main.unity", "Menu.unity"]
+
+  - id: agent-03
+    project: TowerDefense
+    prompt: |
+      What prefab does Enemy_Fast variant inherit from? Give the full Assets path.
+    success_contains: ["Assets/Prefabs/Enemy.prefab"]
+
+  - id: agent-04
+    project: TowerDefense
+    prompt: |
+      On PlacedTower in Main.unity, is there a missing script? Say yes or no and name the GameObject.
+    success_contains: ["yes", "PlacedTower"]
+
+  - id: agent-05
+    project: TowerDefense
+    prompt: |
+      What is moveSpeed in Assets/Data/EnemyConfig_Normal.asset?
+    success_contains: ["2"]
+
+  - id: agent-06
+    project: TowerDefense
+    prompt: |
+      Which material path does the Tower prefab use for accentMaterial?
+    success_contains: ["TowerBase.mat"]
+
+  - id: agent-07
+    project: TowerDefense
+    prompt: |
+      Name one nested prefab source used inside Assets/Prefabs/Projectile.prefab.
+    success_contains: ["Core.prefab"]
+
+  - id: agent-08
+    project: TowerDefense
+    prompt: |
+      Where is the Health script used? Mention at least one prefab path.
+    success_contains: ["Enemy.prefab"]
+
+  - id: agent-09
+    project: PlatformerMini
+    prompt: |
+      How many prefab property overrides does Player_Instance have in Level1.unity?
+      Reply with the number.
+    success_contains: ["3"]
+
+  - id: agent-10
+    project: PlatformerMini
+    prompt: |
+      What is the levelName field on Assets/Data/Level1Data.asset?
+    success_contains: ["Forest Start"]
+
+  - id: agent-11
+    project: PlatformerMini
+    prompt: |
+      Which 2D physics components are on the Player prefab root?
+    success_contains: ["Rigidbody2D", "BoxCollider2D"]
+
+  - id: agent-12
+    project: PlatformerMini
+    prompt: |
+      Does Assets/Art/Tileset.binary.asset parse as YAML? What does the tool report?
+    success_contains: ["binary"]
+
+  - id: agent-13
+    project: PlatformerMini
+    prompt: |
+      Which scene is in the build settings?
+    success_contains: ["Level1.unity"]
+
+  - id: agent-14
+    project: TowerDefense
+    prompt: |
+      What broken guid is referenced by PlacedTower's TowerController accentMaterial field?
+      Reply with the 32-character guid.
+    success_contains: ["11111111111111111111111111111111"]
+
+  - id: agent-15
+    project: TowerDefense
+    prompt: |
+      The Enemy prefab includes a script from a Unity package in Library/PackageCache.
+      What is that script class name?
+    success_contains: ["PackageDiagnostics"]
