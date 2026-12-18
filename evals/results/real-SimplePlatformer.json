@@ -1,0 +1,58 @@
+{
+  "date": "2026-12-18",
+  "project_name": "SimplePlatformer",
+  "tokenizer": "cl100k_base",
+  "note": "tiktoken proxy; not necessarily the model tokenizer",
+  "indexed_asset_count": 1018,
+  "question_count": 9,
+  "tokens_tool_total": 6712,
+  "tokens_raw_total": 893690,
+  "token_savings_ratio": 133.14809296781883,
+  "questions": [
+    {
+      "id": "real-overview",
+      "tokens_tool": 916,
+      "tokens_raw": 876
+    },
+    {
+      "id": "real-scripts",
+      "tokens_tool": 3113,
+      "tokens_raw": 12240
+    },
+    {
+      "id": "real-scene-tree",
+      "tokens_tool": 427,
+      "tokens_raw": 184074
+    },
+    {
+      "id": "real-object-detail",
+      "tokens_tool": 65,
+      "tokens_raw": 184074
+    },
+    {
+      "id": "real-prefab-info",
+      "tokens_tool": 968,
+      "tokens_raw": 198842
+    },
+    {
+      "id": "real-scriptable",
+      "tokens_tool": 69,
+      "tokens_raw": 7749
+    },
+    {
+      "id": "real-find-refs",
+      "tokens_tool": 710,
+      "tokens_raw": 1895
+    },
+    {
+      "id": "real-missing",
+      "tokens_tool": 444,
+      "tokens_raw": 303940
+    },
+    {
+      "id": "real-script-usage",
+      "tokens_tool": 1422,
+      "tokens_raw": null
+    }
+  ]
+}

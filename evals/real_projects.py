@@ -184,6 +184,9 @@ def run_project(project_path: Path, name: str) -> dict[str, Any]:
         raw = read_raw_files(project_path, [p for p in q.get("raw_files") or [] if p])
         tt = count_tokens(answer)
         rt = count_tokens(raw)
+        if rt == 0:  # no raw baseline defined: report but keep out of the savings ratio
+            per_q.append({"id": q["id"], "tokens_tool": tt, "tokens_raw": None})
+            continue
         tool_total += tt
         raw_total += rt
         per_q.append({"id": q["id"], "tokens_tool": tt, "tokens_raw": rt})
