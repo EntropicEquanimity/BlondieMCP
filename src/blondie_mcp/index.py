@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -41,47 +43,64 @@ class ProjectIndex:
     path_to_guid: dict[str, str] = field(default_factory=dict)
     guid_source: dict[str, GuidSource] = field(default_factory=dict)
     assets_by_type: dict[AssetType, list[str]] = field(default_factory=dict)
-    _meta_cache: dict[str, tuple[float, int, str]] = field(default_factory=dict)
+    _meta_cache: dict[str, tuple] = field(default_factory=dict)  # key -> (mtime, size, guid, source, rel_asset)
+    _last_refresh: float = 0.0
+    _packages_scanned: bool = False
+    _reads: int = 0
 
     def __post_init__(self) -> None:
         self.project_root = self.project_root.resolve()
-        self.refresh(force=True)
+        loaded = self._load_disk_cache()
+        self._reads = 0
+        self.refresh(force=not loaded, packages=True)
+        if self._reads or not loaded:
+            self._save_disk_cache()
 
-    def refresh(self, *, force: bool = False) -> None:
-        """Rescan .meta files; reuse cached GUIDs when mtime+size unchanged."""
+    def refresh(self, *, force: bool = False, packages: bool | None = None, min_interval: float = 0.0) -> None:
+        """Rescan .meta files; reuse cached GUIDs when mtime+size unchanged.
+
+        ``packages``: also rescan Library/PackageCache (thousands of files, rarely changes). Defaults to
+        True only for a forced/first scan. ``min_interval``: skip the rescan if one finished that recently.
+        """
+        if not force and min_interval and (time.monotonic() - self._last_refresh) < min_interval:
+            return
+        if packages is None:
+            packages = force or not self._packages_scanned
         if force:
             self.guid_to_path.clear()
             self.path_to_guid.clear()
             self.guid_source.clear()
             self._meta_cache.clear()
+            self._packages_scanned = False
 
         seen_paths: set[str] = set()
 
         for root in (self.project_root / "Assets", self.project_root / "Packages"):
             if not root.is_dir():
                 continue
-            for meta_path in root.rglob("*.meta"):
-                if "Library" in meta_path.parts:
+            for meta_path, st, asset_exists in _walk_metas(root, skip_dirs={"Library"}):
+                if not asset_exists:
                     continue
                 asset_path = meta_path.with_suffix("")
-                if not asset_path.is_file():
-                    continue
                 rel = _relative(self.project_root, asset_path)
                 seen_paths.add(rel)
-                self._ingest_meta(meta_path, rel, source="project", force=force)
+                self._ingest_meta(meta_path, rel, source="project", force=force, st=st)
 
         pkg_cache = self.project_root / "Library" / "PackageCache"
-        if pkg_cache.is_dir():
-            for meta_path in pkg_cache.rglob("*.meta"):
+        if packages and pkg_cache.is_dir():
+            for meta_path, st, asset_exists in _walk_metas(pkg_cache):
                 rel_meta = _relative(self.project_root, meta_path)
                 seen_paths.add(rel_meta)
-                asset_path = meta_path.with_suffix("")
-                if asset_path.is_file():
-                    rel_asset = _relative(self.project_root, asset_path)
+                if asset_exists:
+                    rel_asset = _relative(self.project_root, meta_path.with_suffix(""))
                     seen_paths.add(rel_asset)
-                    self._ingest_meta(meta_path, rel_asset, source="package", force=force)
+                    self._ingest_meta(meta_path, rel_asset, source="package", force=force, st=st)
                 else:
-                    self._ingest_meta_orphan(meta_path, force=force)
+                    self._ingest_meta_orphan(meta_path, force=force, st=st)
+            self._packages_scanned = True
+        elif not packages:
+            # keep cached package entries alive
+            seen_paths.update(p for p in self._meta_cache if p.startswith("Library/PackageCache/"))
 
         stale = [p for p in self._meta_cache if p not in seen_paths]
         for p in stale:
@@ -92,6 +111,61 @@ class ProjectIndex:
                 self.guid_source.pop(g, None)
 
         self._rebuild_type_lists()
+        self._last_refresh = time.monotonic()
+
+    # -- optional on-disk cache, stored OUTSIDE the project (the project is never written to) --
+
+    def _cache_file(self) -> Path | None:
+        base = os.environ.get("BLONDIE_CACHE_DIR")
+        if base == "":
+            return None  # caching disabled
+        if base:
+            d = Path(base)
+        elif os.name == "nt":
+            d = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "blondie-mcp"
+        else:
+            d = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "blondie-mcp"
+        d = d.resolve()
+        if d == self.project_root or self.project_root in d.parents:
+            return None  # never write inside the project
+        import hashlib
+
+        key = hashlib.sha1(str(self.project_root).lower().encode("utf-8")).hexdigest()[:16]
+        return d / f"{key}.json"
+
+    def _load_disk_cache(self) -> bool:
+        f = self._cache_file()
+        if not f or not f.is_file():
+            return False
+        try:
+            data = json.loads(f.read_text(encoding="utf-8"))
+            if data.get("version") != 1:
+                return False
+            for key, (mtime, size, guid, source, rel_asset) in data["entries"].items():
+                self._meta_cache[key] = (mtime, size, guid, source, rel_asset)
+                self.guid_to_path[guid] = rel_asset
+                self.path_to_guid[rel_asset] = guid
+                self.guid_source[guid] = source
+            self._packages_scanned = True
+            return True
+        except (OSError, ValueError, KeyError, TypeError):
+            self._meta_cache.clear()
+            self.guid_to_path.clear()
+            self.path_to_guid.clear()
+            self.guid_source.clear()
+            return False
+
+    def _save_disk_cache(self) -> None:
+        f = self._cache_file()
+        if not f:
+            return
+        try:
+            f.parent.mkdir(parents=True, exist_ok=True)
+            tmp = f.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"version": 1, "entries": self._meta_cache}), encoding="utf-8")
+            tmp.replace(f)
+        except OSError:
+            pass  # cache is an optimisation only
 
     def project_path_to_guid_items(self) -> list[tuple[str, str]]:
         """Paths/guids for project assets only (excludes PackageCache)."""
@@ -102,10 +176,10 @@ class ProjectIndex:
         ]
 
     def _ingest_meta(
-        self, meta_path: Path, rel_asset: str, *, source: GuidSource, force: bool
+        self, meta_path: Path, rel_asset: str, *, source: GuidSource, force: bool, st: os.stat_result | None = None
     ) -> None:
         try:
-            stat = meta_path.stat()
+            stat = st or meta_path.stat()
         except OSError:
             return
         cache_key = rel_asset.replace("\\", "/")
@@ -129,12 +203,13 @@ class ProjectIndex:
         self.guid_to_path[guid] = cache_key
         self.path_to_guid[cache_key] = guid
         self.guid_source[guid] = source
-        self._meta_cache[cache_key] = (stat.st_mtime, stat.st_size, guid)
+        self._meta_cache[cache_key] = (stat.st_mtime, stat.st_size, guid, source, cache_key)
+        self._reads += 1
 
-    def _ingest_meta_orphan(self, meta_path: Path, *, force: bool) -> None:
+    def _ingest_meta_orphan(self, meta_path: Path, *, force: bool, st: os.stat_result | None = None) -> None:
         """Index a PackageCache .meta when the paired asset file is absent."""
         try:
-            stat = meta_path.stat()
+            stat = st or meta_path.stat()
         except OSError:
             return
         rel_meta = _relative(self.project_root, meta_path).replace("\\", "/")
@@ -157,7 +232,8 @@ class ProjectIndex:
         self.guid_to_path[guid] = rel_asset
         self.path_to_guid[rel_asset] = guid
         self.guid_source[guid] = "package"
-        self._meta_cache[rel_meta] = (stat.st_mtime, stat.st_size, guid)
+        self._meta_cache[rel_meta] = (stat.st_mtime, stat.st_size, guid, "package", rel_asset)
+        self._reads += 1
 
     def _rebuild_type_lists(self) -> None:
         by_type: dict[AssetType, list[str]] = {
@@ -203,7 +279,12 @@ def is_resolvable_guid(guid: str, index: ProjectIndex) -> bool:
 
 
 def _relative(root: Path, path: Path) -> str:
-    return path.resolve().relative_to(root.resolve()).as_posix()
+    # Fast path: paths produced by _walk_metas are already under the resolved root (it never follows symlinks),
+    # so avoid the per-file realpath syscalls that made big projects slow on Windows.
+    try:
+        return path.relative_to(root).as_posix()
+    except ValueError:
+        return path.resolve().relative_to(root.resolve()).as_posix()
 
 
 def _classify(path: str) -> AssetType:
@@ -225,3 +306,28 @@ def _classify(path: str) -> AssetType:
     if lower.endswith(".asset"):
         return "scriptableobject"
     return "other"
+
+def _walk_metas(root: Path, skip_dirs: set[str] | None = None):
+    """Yield (meta_path, stat, paired_asset_exists) using scandir (stat comes free on Windows).
+
+    Does not follow directory symlinks/junctions, so the walk can never leave the project folder.
+    """
+    stack = [str(root)]
+    while stack:
+        d = stack.pop()
+        try:
+            with os.scandir(d) as it:
+                entries = list(it)
+        except OSError:
+            continue
+        files = {e.name for e in entries if e.is_file(follow_symlinks=False)}
+        for e in entries:
+            try:
+                if e.is_dir(follow_symlinks=False):
+                    if skip_dirs and e.name in skip_dirs:
+                        continue
+                    stack.append(e.path)
+                elif e.name.endswith(".meta"):
+                    yield Path(e.path), e.stat(), e.name[:-5] in files
+            except OSError:
+                continue
