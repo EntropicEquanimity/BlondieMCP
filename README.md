@@ -62,6 +62,15 @@ claude mcp add blondie -- uvx blondie-mcp --project D:\path\to\UnityProject
 }
 ```
 
+**If `uvx` fails on Windows** (for example `No solution found ... Python>=3.12` because your default Python is older, or `Failed to install pywin32 ... being used by another process`), install it once as a persistent tool instead and point your client at the installed executable:
+
+```powershell
+uv tool install --python 3.12 blondie-mcp
+claude mcp add blondie -- "$env:USERPROFILE\.local\bin\blondie-mcp.exe" --project D:\path\to\UnityProject
+```
+
+Use a Python you already have (`--python 3.14`) if uv cannot download one. The server can take 10 to 15 seconds to start on its first run, so a client with a short connection timeout may need a retry. Update with `uv tool upgrade blondie-mcp`.
+
 The project can also be given with the `UNITY_PROJECT` environment variable. A CLI with the same tools is included: `blondie scene_tree Assets/Scenes/Main.unity --project <path>`.
 
 ## Safety
