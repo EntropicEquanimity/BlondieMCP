@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import threading
 from typing import Any
 
 from mcp.server.mcpserver import MCPServer
@@ -17,11 +18,26 @@ _server: MCPServer | None = None
 _index: ProjectIndex | None = None
 
 
+_index_ready = threading.Event()
+_index_error: BaseException | None = None
+
+
+def _build_index(root: Any) -> None:
+    """Build the index off the main thread so the MCP handshake is instant on big projects."""
+    global _index, _index_error
+    try:
+        _index = ProjectIndex(root)
+    except BaseException as exc:  # reported on first tool call
+        _index_error = exc
+    finally:
+        _index_ready.set()
+
+
 def _get_index() -> ProjectIndex:
-    global _index
+    _index_ready.wait()
     if _index is None:
-        raise RuntimeError("Project index not initialised")
-    _index.refresh()
+        raise RuntimeError(f"Project index failed to build: {_index_error}")
+    _index.refresh(min_interval=2.0)
     return _index
 
 
@@ -195,5 +211,5 @@ def main() -> None:
     if not project_arg:
         raise SystemExit("Unity project root required: --project or UNITY_PROJECT")
     root = find_project_root(project_arg)
-    _index = ProjectIndex(root)
+    threading.Thread(target=_build_index, args=(root,), daemon=True).start()
     create_server().run(transport="stdio")
