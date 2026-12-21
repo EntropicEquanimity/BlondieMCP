@@ -200,6 +200,23 @@ class ProjectIndex:
             found.append((name, root))
         return found
 
+    def packages_warning(self) -> str | None:
+        """Explain false "missing" results on a project Unity has not opened (no Library/PackageCache)."""
+        if (self.project_root / "Library" / "PackageCache").is_dir():
+            return None
+        needed = [
+            name
+            for name, spec in self.read_manifest().items()
+            if not spec.startswith("file:") and not name.startswith("com.unity.modules.")
+        ]
+        if not needed:
+            return None
+        return (
+            f"Packages are not downloaded (no Library/PackageCache; {len(needed)} packages in the manifest). "
+            "References to package assets will look missing even if they are fine. Open the project in Unity "
+            "once, then run this again."
+        )
+
     def project_path_to_guid_items(self) -> list[tuple[str, str]]:
         """Paths/guids for project assets only (excludes PackageCache)."""
         return [

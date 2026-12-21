@@ -328,7 +328,12 @@ def missing_references(
             issues["missing_guids"].append(g)
         if issues["missing_scripts"] or issues["missing_guids"]:
             grouped.append(issues)
-    return _cap_dict({"files": grouped}, max_chars)
+    out: dict[str, Any] = {}
+    warning = index.packages_warning()
+    if warning:
+        out["warning"] = warning
+    out["files"] = grouped
+    return _cap_dict(out, max_chars)
 
 
 def script_usage(

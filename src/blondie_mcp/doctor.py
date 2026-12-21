@@ -49,6 +49,9 @@ def run(project_arg: str | None) -> int:
     counts = {k: len(v) for k, v in index.assets_by_type.items()}
     print(f"  indexed {sum(counts.values())} assets in {time.monotonic() - start:.1f}s")
     print(f"  Unity version: {index.unity_version() or 'unknown (ProjectSettings/ProjectVersion.txt missing?)'}")
+    warning = index.packages_warning()
+    if warning:
+        print(f"  WARN: {warning}")
     if not counts.get("scene") and not counts.get("prefab"):
         print("  WARN: no scenes or prefabs found. Is Asset Serialization set to Force Text?")
     print("\nAdd this to your agent's MCP config (Claude Code: claude mcp add blondie -- uvx blondie-mcp):\n")

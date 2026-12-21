@@ -34,3 +34,19 @@ def test_file_packages_are_indexed(tmp_path):
     _meta(pkg / "New.cs", "c" * 32)
     index.refresh()
     assert is_resolvable_guid("c" * 32, index)  # picked up without a restart
+
+
+def test_warns_when_packages_not_downloaded(tmp_path):
+    from blondie_mcp import tools as T
+
+    (tmp_path / "Assets").mkdir()
+    (tmp_path / "ProjectSettings").mkdir()
+    (tmp_path / "Packages").mkdir()
+    deps = {"com.unity.ugui": "2.0.0", "com.unity.modules.ai": "1.0.0"}
+    (tmp_path / "Packages" / "manifest.json").write_text(json.dumps({"dependencies": deps}), encoding="utf-8")
+
+    index = ProjectIndex(tmp_path)
+    assert "1 packages" in T.missing_references(index)["warning"]
+
+    (tmp_path / "Library" / "PackageCache").mkdir(parents=True)
+    assert "warning" not in T.missing_references(index)
