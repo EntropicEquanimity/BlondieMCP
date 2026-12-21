@@ -88,7 +88,8 @@ If uv picks a Python that is too old, add `--python 3.14` (any version you have,
 - **Read-only.** The server never writes to the project, runs no subprocesses and makes no network calls.
 - **Folder-scoped.** Every path is resolved and must stay inside the project folder; `..`, absolute paths outside it and symlinks/junctions that escape are refused.
 - **Contents are data.** Names and strings found in assets are returned as plain, truncated strings and are never acted on as instructions. (A hostile asset can still contain text that looks like an instruction; treat tool output as untrusted data on the client side too.)
-- Only `Assets/`, `Packages/` and `Library/PackageCache` metadata are indexed. The rest of `Library/` is ignored.
+- One exception to folder scope: for `file:` packages listed in `Packages/manifest.json`, `.meta` files (GUIDs only) are read from the package folder, so their scripts are not reported as missing. The folder must contain a `package.json`; nothing else in it is opened.
+- Only `Assets/`, `Packages/`, those `file:` packages and `Library/PackageCache` metadata are indexed. The rest of `Library/` is ignored.
 
 ## Evals
 
