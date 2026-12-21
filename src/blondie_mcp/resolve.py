@@ -22,7 +22,6 @@ if TYPE_CHECKING:
 _REF = re.compile(
     r"^\{fileID:\s*(-?\d+)(?:,\s*guid:\s*([0-9a-f]{32}),\s*type:\s*\d+)?\}$"
 )
-_SCRIPT_CLASS_RE = re.compile(r"\bclass\s+(\w+)")
 
 
 def class_name_for_id(class_id: int) -> str:
@@ -107,20 +106,8 @@ def script_label(guid: str, index: ProjectIndex) -> str:
 
 
 def _script_class_name(asset_path: str, index: ProjectIndex) -> str:
-    """File stem, or ``class X`` from the .cs source when available."""
-    stem = Path(asset_path).stem
-    if not asset_path.endswith(".cs"):
-        return stem
-    project = index.project_root
-    cs_path = project / asset_path
-    if not cs_path.is_file():
-        return stem
-    try:
-        text = cs_path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return stem
-    m = _SCRIPT_CLASS_RE.search(text)
-    return m.group(1) if m else stem
+    """The file stem: Unity requires a component's class to match its file name."""
+    return Path(asset_path).stem
 
 
 def resolve_field_values(
