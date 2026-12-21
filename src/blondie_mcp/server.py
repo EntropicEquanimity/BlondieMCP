@@ -208,7 +208,7 @@ def create_server() -> MCPServer:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="BlondieMCP Unity read-only server")
+    parser = argparse.ArgumentParser(prog="blondie-mcp", description="BlondieMCP Unity read-only server")
     parser.add_argument(
         "--project",
         type=str,
