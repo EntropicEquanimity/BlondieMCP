@@ -86,6 +86,16 @@ class ProjectIndex:
                 seen_paths.add(rel)
                 self._ingest_meta(meta_path, rel, source="project", force=force, st=st)
 
+        # Local "file:" packages are under active development, so rescan them every time.
+        for name, pkg_root in self.local_packages():
+            for meta_path, st, asset_exists in _walk_metas(pkg_root, skip_dirs={".git", "Library"}):
+                if not asset_exists:
+                    continue
+                inner = meta_path.relative_to(pkg_root).with_suffix("").as_posix()
+                rel = f"Packages/{name}/{inner}"
+                seen_paths.add(rel)
+                self._ingest_meta(meta_path, rel, source="package", force=force, st=st)
+
         pkg_cache = self.project_root / "Library" / "PackageCache"
         if packages and pkg_cache.is_dir():
             for meta_path, st, asset_exists in _walk_metas(pkg_cache):
@@ -166,6 +176,29 @@ class ProjectIndex:
             tmp.replace(f)
         except OSError:
             pass  # cache is an optimisation only
+
+    def local_packages(self) -> list[tuple[str, Path]]:
+        """``file:`` package folders from the manifest that live outside Assets/ and Packages/.
+
+        This is the one place the server looks outside the project, and it only reads .meta files there.
+        A folder qualifies only if it holds a package.json, so a manifest cannot point it at a whole drive.
+        """
+        packages_dir = self.project_root / "Packages"
+        walked = (self.project_root / "Assets", packages_dir)
+        found: list[tuple[str, Path]] = []
+        for name, spec in self.read_manifest().items():
+            if not spec.startswith("file:"):
+                continue
+            try:
+                root = (packages_dir / spec[len("file:"):]).resolve()
+                if not (root / "package.json").is_file():
+                    continue  # missing folder, tarball, or not a package
+            except (OSError, ValueError):
+                continue
+            if any(root == w or w in root.parents for w in walked):
+                continue  # already indexed as part of the project
+            found.append((name, root))
+        return found
 
     def project_path_to_guid_items(self) -> list[tuple[str, str]]:
         """Paths/guids for project assets only (excludes PackageCache)."""
