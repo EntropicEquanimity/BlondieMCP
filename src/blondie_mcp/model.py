@@ -174,7 +174,7 @@ def build_model(
 
     # Mark prefab instance roots on GameObjects
     for pi in prefab_instances:
-        _link_prefab_instance(pi, docs, go_by_id, transform_to_go)
+        _link_prefab_instance(pi, docs, go_by_id, transform_to_go, game_objects)
 
     return ParsedFile(
         path=path,
@@ -299,6 +299,7 @@ def _link_prefab_instance(
     docs: list[Doc],
     go_by_id: dict[int, GameObjectInfo],
     transform_to_go: dict[int, int],
+    game_objects: list[GameObjectInfo],
 ) -> None:
     prefab_doc = next(
         (d for d in docs if d.file_id == pi.file_id and d.class_id == 1001), None
@@ -322,11 +323,49 @@ def _link_prefab_instance(
                 break
     go = go_by_id.get(root_go_id) if root_go_id else None
     if go is None:
-        return
+        if prefab_doc.stripped:
+            return
+        go = _placeholder_for_instance(pi, prefab_doc, docs, transform_to_go)
+        go_by_id[go.file_id] = go
+        game_objects.append(go)
     go.is_prefab_instance = True
     go.prefab_source = pi.source_prefab
     go.prefab_override_count = pi.modification_count
     _apply_name_override(prefab_doc, go)
+
+
+def _placeholder_for_instance(
+    pi: PrefabInstanceInfo,
+    prefab_doc: Doc,
+    docs: list[Doc],
+    transform_to_go: dict[int, int],
+) -> GameObjectInfo:
+    """Stand-in for a prefab instance that has no stripped GameObject in this file.
+
+    Unity writes stripped objects only when something refers to them, so an untouched
+    instance exists as a PrefabInstance document alone.
+    """
+    mods = prefab_doc.data.get("m_Modification", {})
+    parent = mods.get("m_TransformParent", {}) if isinstance(mods, dict) else {}
+    # SceneRoots lists a root instance by its PrefabInstance id; a child is listed by its stripped transform.
+    transform_fid = pi.file_id
+    for doc in docs:
+        if doc.class_id in (4, 224) and doc.stripped:
+            ref = doc.data.get("m_PrefabInstance", {})
+            if isinstance(ref, dict) and int(ref.get("fileID", 0)) == pi.file_id:
+                transform_fid = doc.file_id
+                break
+    transform_to_go[transform_fid] = pi.file_id
+    go = GameObjectInfo(
+        file_id=pi.file_id,
+        name=Path(pi.source_prefab).stem if pi.source_prefab else "PrefabInstance",
+        active=True,
+        transform_file_id=transform_fid,
+        stripped=False,
+    )
+    if isinstance(parent, dict):
+        go.father_transform_id = int(parent.get("fileID", 0) or 0)
+    return go
 
 
 def _apply_name_override(prefab_doc: Doc, go: GameObjectInfo) -> None:
