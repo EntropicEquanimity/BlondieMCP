@@ -53,3 +53,26 @@ def test_safe_path_rejects_symlink_escape(tmp_path: Path):
 
     with pytest.raises(PermissionError):
         safe_path(project, "Assets/escape.link")
+
+def test_resolve_project_order(monkeypatch, tmp_path):
+    from blondie_mcp.paths import resolve_project
+
+    proj = tmp_path / "P"
+    (proj / "Assets" / "Sub").mkdir(parents=True)
+    (proj / "ProjectSettings").mkdir()
+    other = tmp_path / "O"
+    (other / "Assets").mkdir(parents=True)
+    (other / "ProjectSettings").mkdir()
+    monkeypatch.delenv("BLONDIE_PROJECT", raising=False)
+    monkeypatch.delenv("UNITY_PROJECT", raising=False)
+
+    monkeypatch.chdir(proj / "Assets" / "Sub")
+    assert resolve_project(None) == (proj.resolve(), "working directory")
+    monkeypatch.setenv("BLONDIE_PROJECT", str(other))
+    assert resolve_project(None)[0] == other.resolve()
+    assert resolve_project(str(proj))[1] == "--project"
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("BLONDIE_PROJECT")
+    assert resolve_project(None) == (None, "none")
+    with pytest.raises(ValueError):
+        resolve_project(str(tmp_path))

@@ -114,7 +114,7 @@ you are unauthorized. Do not commit or share that file.
 | `mcp-publisher.exe` "not recognized" | It was downloaded into the folder you were in, not where you looked | `Get-ChildItem -Recurse -Filter mcp-publisher.exe` from where you ran the download, then move it to `D:\Tools` |
 | Registry: "package validation failed" / ownership | The PyPI description lacks the `mcp-name` line, or the version in `server.json` is not on PyPI yet | Release to PyPI first; check the line is in the README of that exact version |
 | Registry: unauthorized | Login expired | `mcp-publisher login github` again |
-| `claude mcp add` entry fails to connect | The `--project` path is a placeholder or wrong | `claude mcp remove blondie`, then add with a real path |
+| `claude mcp add` entry fails to connect | A `--project` path is a placeholder or wrong, or the agent did not start inside the project | Run `blondie doctor` in the project; `claude mcp remove blondie`, then re-add without `--project` (or with a real path) |
 | `The '<' operator is reserved` in PowerShell | A `<placeholder>` was pasted literally | Replace the whole placeholder, including the angle brackets |
 
 ## Safety checklist before any release

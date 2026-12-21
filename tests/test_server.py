@@ -56,3 +56,9 @@ async def _run_client() -> None:
 
 def test_stdio_server_lists_tools_and_overview() -> None:
     anyio.run(_run_client)
+
+def test_no_project_message_is_actionable():
+    from blondie_mcp import server
+
+    assert "--project" in server.NO_PROJECT_MESSAGE
+    assert "BLONDIE_PROJECT" in server.NO_PROJECT_MESSAGE

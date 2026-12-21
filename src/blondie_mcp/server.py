@@ -9,14 +9,22 @@ import threading
 from typing import Any
 
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 
 from blondie_mcp.index import ProjectIndex
-from blondie_mcp.paths import find_project_root
+from blondie_mcp.paths import resolve_project
 from blondie_mcp import tools as T
 
 _server: MCPServer | None = None
 _index: ProjectIndex | None = None
 
+
+NO_PROJECT_MESSAGE = (
+    "No Unity project found. The server looks at --project, then the BLONDIE_PROJECT "
+    "environment variable, then the folder it was started in (and its parents) for a "
+    "folder with Assets/ and ProjectSettings/. Start your agent from inside the Unity "
+    "project, or add --project <path> to the server args."
+)
 
 _index_ready = threading.Event()
 _index_error: BaseException | None = None
@@ -35,8 +43,10 @@ def _build_index(root: Any) -> None:
 
 def _get_index() -> ProjectIndex:
     _index_ready.wait()
+    if _index is None and _index_error is None:
+        raise ToolError(NO_PROJECT_MESSAGE)
     if _index is None:
-        raise RuntimeError(f"Project index failed to build: {_index_error}")
+        raise ToolError(f"Project index failed to build: {_index_error}")
     _index.refresh(min_interval=2.0)
     return _index
 
@@ -198,18 +208,20 @@ def create_server() -> MCPServer:
 
 
 def main() -> None:
-    global _index
     parser = argparse.ArgumentParser(description="BlondieMCP Unity read-only server")
     parser.add_argument(
         "--project",
         type=str,
         default=None,
-        help="Unity project root (or set UNITY_PROJECT)",
+        help="Unity project root. Optional: defaults to $BLONDIE_PROJECT, then the current folder.",
     )
     args = parser.parse_args()
-    project_arg = args.project or os.environ.get("UNITY_PROJECT")
-    if not project_arg:
-        raise SystemExit("Unity project root required: --project or UNITY_PROJECT")
-    root = find_project_root(project_arg)
-    threading.Thread(target=_build_index, args=(root,), daemon=True).start()
+    try:
+        root, _source = resolve_project(args.project)
+    except ValueError as exc:
+        raise SystemExit(str(exc))
+    if root is None:
+        _index_ready.set()  # tools will explain how to point at a project
+    else:
+        threading.Thread(target=_build_index, args=(root,), daemon=True).start()
     create_server().run(transport="stdio")

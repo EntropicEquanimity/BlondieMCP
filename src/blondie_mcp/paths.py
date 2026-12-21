@@ -19,6 +19,27 @@ def find_project_root(start: Path | str | None = None) -> Path:
     )
 
 
+ENV_VARS = ("BLONDIE_PROJECT", "UNITY_PROJECT")
+
+
+def resolve_project(explicit: str | None = None) -> tuple[Path | None, str]:
+    """Pick the Unity project: --project, then env vars, then the working directory.
+
+    Returns (root, source). An explicit/env path that is not a project raises
+    ValueError; a missing cwd project returns (None, "none").
+    """
+    if explicit:
+        return find_project_root(explicit), "--project"
+    for name in ENV_VARS:
+        value = os.environ.get(name)
+        if value:
+            return find_project_root(value), name
+    try:
+        return find_project_root(), "working directory"
+    except ValueError:
+        return None, "none"
+
+
 def safe_path(project_root: Path | str, relative_or_absolute: Path | str) -> Path:
     """
     Resolve *relative_or_absolute* and ensure the result is inside *project_root*.

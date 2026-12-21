@@ -41,15 +41,23 @@ Every answer is size-capped (`max_chars`, default 6000) and ends with a `more_av
 
 ## Setup
 
-Requires Python 3.12+ and [uv](https://docs.astral.sh/uv/). No install step: `uvx` fetches it from PyPI on first run.
-
-**Claude Code**
+You need [uv](https://docs.astral.sh/uv/) (it fetches Python and the package for you). Then, from inside your Unity project folder:
 
 ```powershell
-claude mcp add blondie -- uvx blondie-mcp --project D:\path\to\UnityProject
+claude mcp add blondie -- uvx blondie-mcp
 ```
 
-**Other MCP clients** (Claude Desktop, Cursor, ...): add a stdio server
+That is the whole setup. The server finds the Unity project on its own: it uses the folder your agent was started in (or the nearest parent with `Assets/` and `ProjectSettings/`). Add `--scope project` to write a `.mcp.json` you can commit, so your team gets it with no setup:
+
+```json
+{
+  "mcpServers": {
+    "blondie": { "command": "uvx", "args": ["blondie-mcp"] }
+  }
+}
+```
+
+**Claude Desktop, or any client that does not start inside the project:** give the path explicitly.
 
 ```json
 {
@@ -62,16 +70,18 @@ claude mcp add blondie -- uvx blondie-mcp --project D:\path\to\UnityProject
 }
 ```
 
-**If `uvx` fails on Windows** (for example `No solution found ... Python>=3.12` because your default Python is older, or `Failed to install pywin32 ... being used by another process`), install it once as a persistent tool instead and point your client at the installed executable:
+The project is chosen in this order: `--project`, then the `BLONDIE_PROJECT` environment variable, then the working directory.
+
+**Something not working?** Run `uvx --from blondie-mcp blondie doctor` inside the project. It checks Python, uv and project detection, then prints the exact config to paste.
+
+**If `uvx` fails on Windows** (for example `Failed to install pywin32 ... being used by another process`), install it once as a persistent tool and point your client at that executable:
 
 ```powershell
-uv tool install --python 3.12 blondie-mcp
-claude mcp add blondie -- "$env:USERPROFILE\.local\bin\blondie-mcp.exe" --project D:\path\to\UnityProject
+uv tool install blondie-mcp
+claude mcp add blondie -- "$env:USERPROFILE\.local\bin\blondie-mcp.exe"
 ```
 
-Use a Python you already have (`--python 3.14`) if uv cannot download one. The server can take 10 to 15 seconds to start on its first run, so a client with a short connection timeout may need a retry. Update with `uv tool upgrade blondie-mcp`.
-
-The project can also be given with the `UNITY_PROJECT` environment variable. A CLI with the same tools is included: `blondie scene_tree Assets/Scenes/Main.unity --project <path>`.
+If uv picks a Python that is too old, add `--python 3.14` (any version you have, 3.10 or newer). The server can take 10 to 15 seconds to start on its first run, so a client with a short connection timeout may need a retry. Update with `uv tool upgrade blondie-mcp`. A CLI with the same tools is included: `blondie scene_tree Assets/Scenes/Main.unity`.
 
 ## Safety
 
