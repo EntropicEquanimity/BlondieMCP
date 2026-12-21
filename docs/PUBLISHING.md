@@ -9,7 +9,7 @@ Names used below: GitHub repo `EntropicEquanimity/BlondieMCP`, PyPI project `blo
 ## How the pieces fit
 
 ```
-version bump (PR) -> tag vX.Y.Z -> GitHub Actions: test -> build -> PyPI (OIDC) -> mcp-publisher -> MCP Registry
+version bump (PR) -> tag vX.Y.Z -> GitHub Actions: test -> build -> PyPI (OIDC) -> MCP Registry (OIDC)
 ```
 
 - The PyPI README (the package description) must contain `<!-- mcp-name: io.github.EntropicEquanimity/blondie-mcp -->`.
@@ -86,11 +86,13 @@ you are unauthorized. Do not commit or share that file.
    ```
 6. Watch the run (`gh run watch`, or the Actions tab). Approve the `pypi` environment if you added a reviewer.
 7. Check https://pypi.org/project/blondie-mcp/ shows the new version.
-8. **Publish to the registry** from the repo folder (where `server.json` is):
+8. **The registry publishes by itself.** The `registry` job signs in with GitHub Actions OIDC (no token, no login) and
+   publishes `server.json`. To redo only that step, run the workflow by hand from `main`:
    ```powershell
-   cd D:\Github\BlondieMCP
-   D:\Tools\mcp-publisher.exe publish
+   gh workflow run publish.yml --ref main
    ```
+   The manual `mcp-publisher login github` flow above is only a fallback. To upgrade the pinned publisher, change
+   `MCP_PUBLISHER_VERSION` in `.github/workflows/publish.yml`.
 9. Verify the listing:
    ```powershell
    curl "https://registry.modelcontextprotocol.io/v0/servers?search=blondie"
