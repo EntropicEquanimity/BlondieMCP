@@ -7,12 +7,12 @@
     "url": "https://github.com/EntropicEquanimity/BlondieMCP",
     "source": "github"
   },
-  "version": "0.1.2",
+  "version": "0.2.0",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "blondie-mcp",
-      "version": "0.1.2",
+      "version": "0.2.0",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"
@@ -21,9 +21,9 @@
         {
           "type": "named",
           "name": "--project",
-          "description": "Path to the Unity project folder (contains Assets/ and ProjectSettings/). The server only reads inside it.",
+          "description": "Optional. Unity project folder (contains Assets/ and ProjectSettings/). Defaults to BLONDIE_PROJECT, then the folder the server starts in.",
           "format": "filepath",
-          "isRequired": true
+          "isRequired": false
         }
       ]
     }

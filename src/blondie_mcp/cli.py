@@ -7,7 +7,7 @@ import json
 import sys
 
 from blondie_mcp.index import ProjectIndex
-from blondie_mcp.paths import find_project_root
+from blondie_mcp.paths import resolve_project
 from blondie_mcp import tools as T
 
 TOOLS = (
@@ -24,7 +24,7 @@ TOOLS = (
 
 
 def _add_common(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--project", "-p", required=True, help="Unity project root")
+    parser.add_argument("--project", "-p", default=None, help="Unity project root (default: $BLONDIE_PROJECT, then the current folder)")
     parser.add_argument(
         "--max-chars",
         type=int,
@@ -44,6 +44,9 @@ def _print_out(result: object) -> None:
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="blondie", description="Blondie Unity project CLI")
     sub = parser.add_subparsers(dest="tool", required=True)
+
+    p_doc = sub.add_parser("doctor", help="Check the install and print config to paste")
+    p_doc.add_argument("--project", "-p", default=None, help="Unity project root")
 
     p_over = sub.add_parser("project_overview")
     _add_common(p_over)
@@ -86,7 +89,13 @@ def main(argv: list[str] | None = None) -> None:
     p_script.add_argument("class_name", help="C# class name")
 
     args = parser.parse_args(argv)
-    root = find_project_root(args.project)
+    if args.tool == "doctor":
+        from blondie_mcp import doctor
+
+        raise SystemExit(1 if doctor.run(args.project) else 0)
+    root, _source = resolve_project(args.project)
+    if root is None:
+        raise SystemExit("No Unity project found here. Run inside a project or pass --project <path>.")
     index = ProjectIndex(root)
     max_chars = args.max_chars
 
