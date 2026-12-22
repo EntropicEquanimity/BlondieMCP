@@ -47,6 +47,8 @@ class ProjectIndex:
     _last_refresh: float = 0.0
     _packages_scanned: bool = False
     _reads: int = 0
+    # model.py: asset path -> (mtime, size, root entry as written in that file) of source prefabs
+    source_roots: dict[str, tuple] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.project_root = self.project_root.resolve()

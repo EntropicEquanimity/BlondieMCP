@@ -8,7 +8,18 @@ from typing import Any
 
 from blondie_mcp.index import ProjectIndex, is_resolvable_guid
 from blondie_mcp.resolve import format_reference, script_label
-from blondie_mcp.yamlparse import Doc, parse_unity_file, parse_unity_yaml
+from blondie_mcp.paths import safe_path
+from blondie_mcp.yamlparse import (
+    Doc,
+    parse_doc_body,
+    parse_unity_file,
+    read_unity_file,
+    split_unity_docs,
+)
+
+# Root (GameObject, Transform) fileIDs of an imported model; the second pair is the pre-2019 numbering.
+_MODEL_ROOTS = ((919132149155446097, -8679921383154817045), (100000, 400000))
+_MODEL_SUFFIXES = (".fbx", ".obj", ".blend", ".dae", ".3ds", ".gltf", ".glb")
 
 
 @dataclass
@@ -22,17 +33,27 @@ class ComponentInfo:
 
 @dataclass
 class GameObjectInfo:
+    """A hierarchy node: a GameObject of this file, or one whole PrefabInstance (its root)."""
+
     file_id: int
     name: str
     active: bool
     components: list[ComponentInfo] = field(default_factory=list)
     transform_file_id: int | None = None
-    children_transform_ids: list[int] = field(default_factory=list)
+    child_ids: list[int] = field(default_factory=list)
     father_transform_id: int = 0
     is_prefab_instance: bool = False
     prefab_source: str | None = None
     prefab_override_count: int = 0
-    stripped: bool = False
+    # Instance nodes only: stripped objects standing for things inside the instance.
+    alias_ids: set[int] = field(default_factory=set)
+    inherited_components: list[ComponentInfo] = field(default_factory=list)
+    root_transform_ids: set[int] = field(default_factory=set)  # as targeted by this instance's overrides
+    instance_data: dict[str, Any] = field(default_factory=dict)
+
+    def shown_components(self) -> list[ComponentInfo]:
+        """Own components, then those of the source prefab that this file names (stripped, with a script)."""
+        return self.components + [c for c in self.inherited_components if c.class_id != 114 or c.script_guid]
 
 
 @dataclass
@@ -54,26 +75,17 @@ class ParsedFile:
     transform_to_go: dict[int, int] = field(default_factory=dict)
     is_variant_root: bool = False
     variant_source: str | None = None
+    root_ids: list[int] = field(default_factory=list)
+    nodes: dict[int, GameObjectInfo] = field(default_factory=dict)
 
     def game_object_by_name(self, name: str) -> list[GameObjectInfo]:
         return [go for go in self.game_objects if go.name == name]
 
     def hierarchy_roots(self) -> list[GameObjectInfo]:
-        roots: list[GameObjectInfo] = []
-        scene_roots: list[int] = []
-        for doc in self.docs:
-            if doc.class_id == 1660057539:
-                scene_roots = list(doc.data.get("m_Roots", []))
-        root_transforms = {rid for rid in scene_roots if isinstance(rid, int)}
-        for go in self.game_objects:
-            if go.stripped and not go.is_prefab_instance:
-                continue
-            if root_transforms:
-                if go.transform_file_id in root_transforms:
-                    roots.append(go)
-            elif go.father_transform_id == 0:
-                roots.append(go)
-        return roots
+        return [self.nodes[i] for i in self.root_ids]
+
+    def children(self, go: GameObjectInfo) -> list[GameObjectInfo]:
+        return [self.nodes[i] for i in go.child_ids]
 
 
 def parse_scene_or_prefab(path: Path, index: ProjectIndex | None = None) -> ParsedFile | dict[str, str]:
@@ -87,8 +99,10 @@ def parse_scene_or_prefab(path: Path, index: ProjectIndex | None = None) -> Pars
     raw = parse_unity_file(path)
     if isinstance(raw, dict):
         return raw
-    docs = raw
-    return build_model(rel, docs, index=index)
+    try:
+        return build_model(rel, raw, index=index)
+    except Exception as exc:  # malformed references; report the file instead of failing the tool
+        return {"error": "parse_error", "hint": f"Could not parse {path.name}: {type(exc).__name__}"}
 
 
 def build_model(
@@ -101,80 +115,76 @@ def build_model(
     for d in docs:
         object_by_file_id.setdefault(d.file_id, []).append(d)
 
-    transform_to_go: dict[int, int] = {}
-    for doc in docs:
-        if doc.class_id in (4, 224):
-            go_ref = doc.data.get("m_GameObject", {})
-            if isinstance(go_ref, dict):
-                gid = int(go_ref.get("fileID", 0))
-                if gid:
-                    transform_to_go[doc.file_id] = gid
-    _link_stripped_transforms(docs, transform_to_go)
+    # m_IsPrefabParent: the pre-2018.3 header document of a prefab asset, not an instance of anything.
+    instance_docs = {
+        d.file_id: d
+        for d in docs
+        if d.class_id == 1001 and not d.stripped and not d.data.get("m_IsPrefabParent")
+    }
+    prefab_instances = [
+        _parse_prefab_instance(d, index) for d in docs if d.class_id == 1001 and not d.data.get("m_IsPrefabParent")
+    ]
 
-    game_objects: list[GameObjectInfo] = []
-    prefab_instances: list[PrefabInstanceInfo] = []
+    game_objects = [_parse_game_object(d) for d in docs if d.class_id == 1 and not d.stripped]
+    resolved: dict[str, tuple[tuple[int, int], ...]] = {}  # one disk check per source and build
+    for pi in prefab_instances:
+        if pi.file_id in instance_docs:
+            roots = _source_roots(pi.source_guid, index, resolved) if index else ()
+            game_objects.append(_instance_node(pi, instance_docs[pi.file_id], roots))
+    nodes = {go.file_id: go for go in game_objects}
 
+    # Stripped GameObjects and transforms refer to something inside an instance: they map to its node.
+    alias: dict[int, int] = {}
+    transform_to_go: dict[int, int] = {pi_id: pi_id for pi_id in instance_docs}
     for doc in docs:
-        if doc.class_id == 1:
-            game_objects.append(_parse_game_object(doc, docs, transform_to_go))
-        elif doc.class_id == 1001:
-            prefab_instances.append(_parse_prefab_instance(doc, index))
+        if doc.stripped and doc.class_id in (1, 4, 224):
+            owner = _file_id(doc.data.get("m_PrefabInstance") or doc.data.get("m_PrefabInternal"))
+            if owner in instance_docs:
+                nodes[owner].alias_ids.add(doc.file_id)
+                if doc.class_id == 1:
+                    alias[doc.file_id] = owner
+                else:
+                    transform_to_go[doc.file_id] = owner
+
+    child_order: dict[int, int] = {}
+    child_lists: list[list[Any]] = []
+    for doc in docs:
+        if doc.class_id not in (4, 224) or doc.stripped:
+            continue
+        go_ref = _file_id(doc.data.get("m_GameObject"))
+        owner = alias.get(go_ref, go_ref)
+        go = nodes.get(owner)
+        if go is None:
+            continue
+        transform_to_go[doc.file_id] = owner
+        child_lists.append(doc.data.get("m_Children") or [])
+        if not go.is_prefab_instance:
+            go.transform_file_id = doc.file_id
+            go.father_transform_id = _file_id(doc.data.get("m_Father"))
+    for children in child_lists:
+        for position, ref in enumerate(children):
+            node_id = transform_to_go.get(_file_id(ref))
+            if node_id is not None:
+                child_order[node_id] = position
 
     # Attach components to GameObjects
-    go_by_id = {go.file_id: go for go in game_objects}
     for doc in docs:
-        if doc.class_id == 1:
+        if doc.class_id in (1, 4, 224, 1001, 1660057539):
             continue
-        if doc.class_id in (4, 224):
-            continue
-        if doc.class_id == 1001:
-            continue
-        if doc.class_id == 1660057539:
-            continue
-        go_id = _component_owner(doc)
-        if go_id is None:
-            continue
-        go = go_by_id.get(go_id)
+        go_id = _file_id(doc.data.get("m_GameObject"))
+        go = nodes.get(alias.get(go_id, go_id))
         if go is None:
             continue
-        comp = _parse_component(doc)
-        go.components.append(comp)
+        # A stripped component belongs to the source prefab; it is not one the file added.
+        (go.inherited_components if doc.stripped else go.components).append(_parse_component(doc))
 
-    # Hierarchy from transforms
-    for doc in docs:
-        if doc.class_id not in (4, 224):
-            continue
-        go_id = transform_to_go.get(doc.file_id)
-        if go_id is None:
-            continue
-        go = go_by_id.get(go_id)
-        if go is None:
-            continue
-        children = doc.data.get("m_Children", [])
-        father = doc.data.get("m_Father", {})
-        go.children_transform_ids = [
-            int(c.get("fileID", 0))
-            for c in children
-            if isinstance(c, dict)
-        ]
-        if isinstance(father, dict):
-            go.father_transform_id = int(father.get("fileID", 0) or 0)
+    root_ids = _link_hierarchy(docs, game_objects, nodes, transform_to_go, child_order)
 
-    is_variant = bool(prefab_instances) and not any(
-        d.class_id == 1 and not d.stripped for d in docs
-    ) and len(game_objects) == sum(1 for g in game_objects if g.stripped)
-
+    is_variant = _looks_like_variant(docs)
     variant_source = None
-    if prefab_instances and (is_variant or _looks_like_variant(docs)):
-        variant_source = prefab_instances[0].source_prefab
-        for pi in prefab_instances:
-            if not pi.stripped:
-                variant_source = pi.source_prefab
-                break
-
-    # Mark prefab instance roots on GameObjects
-    for pi in prefab_instances:
-        _link_prefab_instance(pi, docs, go_by_id, transform_to_go, game_objects)
+    if is_variant:
+        tops = [nodes[i] for i in root_ids if nodes[i].is_prefab_instance]
+        variant_source = tops[0].prefab_source if tops else None
 
     return ParsedFile(
         path=path,
@@ -183,33 +193,63 @@ def build_model(
         prefab_instances=prefab_instances,
         object_by_file_id=object_by_file_id,
         transform_to_go=transform_to_go,
-        is_variant_root=_looks_like_variant(docs),
+        is_variant_root=is_variant,
         variant_source=variant_source,
+        root_ids=root_ids,
+        nodes=nodes,
     )
 
 
-def _link_stripped_transforms(docs: list[Doc], transform_to_go: dict[int, int]) -> None:
-    """Map stripped transforms to stripped GameObjects via shared PrefabInstance."""
-    go_by_pi: dict[int, int] = {}
+def _file_id(ref: Any) -> int:
+    return int(ref.get("fileID", 0) or 0) if isinstance(ref, dict) else 0
+
+
+def _link_hierarchy(
+    docs: list[Doc],
+    game_objects: list[GameObjectInfo],
+    nodes: dict[int, GameObjectInfo],
+    transform_to_go: dict[int, int],
+    child_order: dict[int, int],
+) -> list[int]:
+    """Fill child_ids from each node's parent and return the root ids, so every node appears exactly once."""
+    parent_of: dict[int, int] = {}
+    for go in game_objects:
+        parent = transform_to_go.get(go.father_transform_id) if go.father_transform_id else None
+        if parent is not None and parent != go.file_id:
+            parent_of[go.file_id] = parent
+            nodes[parent].child_ids.append(go.file_id)
+    for go in game_objects:
+        go.child_ids.sort(key=lambda i: child_order.get(i, len(child_order) + len(nodes)))
+
+    scene_roots: dict[int, int] = {}
     for doc in docs:
-        if doc.class_id != 1 or not doc.stripped:
-            continue
-        inst = doc.data.get("m_PrefabInstance", {})
-        if isinstance(inst, dict):
-            pi_fid = int(inst.get("fileID", 0))
-            if pi_fid:
-                go_by_pi[pi_fid] = doc.file_id
-    for doc in docs:
-        if doc.class_id not in (4, 224) or not doc.stripped:
-            continue
-        if doc.file_id in transform_to_go:
-            continue
-        inst = doc.data.get("m_PrefabInstance", {})
-        if isinstance(inst, dict):
-            pi_fid = int(inst.get("fileID", 0))
-            go_id = go_by_pi.get(pi_fid)
-            if go_id:
-                transform_to_go[doc.file_id] = go_id
+        if doc.class_id == 1660057539:
+            for position, rid in enumerate(doc.data.get("m_Roots") or []):
+                rid = _file_id(rid) if isinstance(rid, dict) else rid
+                if rid in transform_to_go:
+                    scene_roots.setdefault(transform_to_go[rid], position)
+    roots = [go.file_id for go in game_objects if go.file_id not in parent_of]
+    roots.sort(key=lambda i: scene_roots.get(i, len(scene_roots) + len(nodes)))
+
+    # A parent cycle (broken file) is unreachable from any root: cut it so nothing is dropped.
+    seen: set[int] = set()
+
+    def visit(start: int) -> None:
+        stack = [start]
+        while stack:
+            node_id = stack.pop()
+            if node_id not in seen:
+                seen.add(node_id)
+                stack.extend(nodes[node_id].child_ids)
+
+    for node_id in roots:
+        visit(node_id)
+    for go in game_objects:
+        if go.file_id not in seen:
+            nodes[parent_of[go.file_id]].child_ids.remove(go.file_id)
+            roots.append(go.file_id)
+            visit(go.file_id)
+    return roots
 
 
 def _looks_like_variant(docs: list[Doc]) -> bool:
@@ -220,25 +260,103 @@ def _looks_like_variant(docs: list[Doc]) -> bool:
     return any(d.class_id == 1001 and not d.stripped for d in docs)
 
 
-def _parse_game_object(
-    doc: Doc,
-    docs: list[Doc],
-    transform_to_go: dict[int, int],
-) -> GameObjectInfo:
-    name = str(doc.data.get("m_Name", ""))
-    active = bool(doc.data.get("m_IsActive", 1))
-    transform_fid = None
-    for tid, gid in transform_to_go.items():
-        if gid == doc.file_id:
-            transform_fid = tid
-            break
+def _parse_game_object(doc: Doc) -> GameObjectInfo:
     return GameObjectInfo(
         file_id=doc.file_id,
-        name=name,
-        active=active,
-        transform_file_id=transform_fid,
-        stripped=doc.stripped,
+        name=str(doc.data.get("m_Name", "")),
+        active=bool(doc.data.get("m_IsActive", 1)),
     )
+
+
+def _source_roots(
+    guid: str | None, index: ProjectIndex, resolved: dict[str, tuple[tuple[int, int], ...]]
+) -> tuple[tuple[int, int], ...]:
+    """(GameObject, Transform) fileIDs that can denote the root of the source asset; empty if unknown.
+
+    Only files inside the project are read, so sources in ``file:`` packages stay unknown.
+    """
+    key = guid or ""
+    if key not in resolved:
+        resolved[key] = ()  # guards against a source cycle
+        resolved[key] = _resolve_roots(key, index, resolved)
+    return resolved[key]
+
+
+def _resolve_roots(
+    guid: str, index: ProjectIndex, resolved: dict[str, tuple[tuple[int, int], ...]]
+) -> tuple[tuple[int, int], ...]:
+    rel = index.guid_to_path.get(guid)
+    if not rel:
+        return ()
+    if rel.lower().endswith(_MODEL_SUFFIXES):
+        return _MODEL_ROOTS
+    if not rel.endswith(".prefab"):
+        return ()
+    try:
+        path = safe_path(index.project_root, rel)
+        stat = path.stat()
+    except (OSError, ValueError):
+        return ()
+    cached = index.source_roots.get(rel)
+    if not cached or cached[:2] != (stat.st_mtime, stat.st_size):
+        try:
+            entry = _read_root_entry(path)
+        except Exception:  # an unreadable source only costs the name check
+            entry = None
+        cached = index.source_roots[rel] = (stat.st_mtime, stat.st_size, entry)
+    entry = cached[2]
+    if entry is None:
+        return ()
+    if entry[0] == "object":
+        return ((entry[1], entry[2]),)
+    # The root is itself an instance: Unity derives the inner object ids from the instance id.
+    _, instance_id, source_guid = entry
+    mask = 0x7FFFFFFFFFFFFFFF
+    return tuple(
+        ((instance_id ^ go) & mask, (instance_id ^ transform) & mask)
+        for go, transform in _source_roots(source_guid, index, resolved)
+    )
+
+
+def _read_root_entry(path: Path) -> tuple[str, int, Any] | None:
+    """The root as this one file states it: ("object", go, transform) or ("instance", id, source guid)."""
+    text = read_unity_file(path)
+    if isinstance(text, dict):
+        return None
+    for class_id, file_id, stripped, body in split_unity_docs(text):
+        if stripped or class_id not in (4, 224, 1001):
+            continue
+        data = parse_doc_body(body)
+        if class_id != 1001:
+            if not _file_id(data.get("m_Father")):
+                return ("object", _file_id(data.get("m_GameObject")), file_id)
+            continue
+        mods = data.get("m_Modification")
+        if data.get("m_IsPrefabParent") or not isinstance(mods, dict) or _file_id(mods.get("m_TransformParent")):
+            continue
+        source = data.get("m_SourcePrefab")
+        return ("instance", file_id, str(source.get("guid", "")).lower() if isinstance(source, dict) else "")
+    return None
+
+
+def _instance_node(
+    pi: PrefabInstanceInfo, prefab_doc: Doc, roots: tuple[tuple[int, int], ...]
+) -> GameObjectInfo:
+    mods = prefab_doc.data.get("m_Modification")
+    go = GameObjectInfo(
+        file_id=pi.file_id,
+        name=Path(pi.source_prefab).stem if pi.source_prefab else "PrefabInstance",
+        active=True,
+        transform_file_id=pi.file_id,  # SceneRoots lists a root instance by its PrefabInstance id
+        father_transform_id=_file_id(mods.get("m_TransformParent")) if isinstance(mods, dict) else 0,
+        is_prefab_instance=True,
+        prefab_source=pi.source_prefab,
+        prefab_override_count=pi.modification_count,
+        instance_data=prefab_doc.data,
+        root_transform_ids={transform for _, transform in roots},
+    )
+    _apply_name_override(prefab_doc, go, {go_id for go_id, _ in roots})
+    return go
 
 
 def _parse_component(doc: Doc) -> ComponentInfo:
@@ -259,14 +377,6 @@ def _parse_component(doc: Doc) -> ComponentInfo:
         data=doc.data,
         script_guid=script_guid,
     )
-
-
-def _component_owner(doc: Doc) -> int | None:
-    go_ref = doc.data.get("m_GameObject")
-    if isinstance(go_ref, dict):
-        fid = int(go_ref.get("fileID", 0))
-        return fid if fid else None
-    return None
 
 
 def _parse_prefab_instance(doc: Doc, index: ProjectIndex | None) -> PrefabInstanceInfo:
@@ -294,81 +404,11 @@ def _parse_prefab_instance(doc: Doc, index: ProjectIndex | None) -> PrefabInstan
     )
 
 
-def _link_prefab_instance(
-    pi: PrefabInstanceInfo,
-    docs: list[Doc],
-    go_by_id: dict[int, GameObjectInfo],
-    transform_to_go: dict[int, int],
-    game_objects: list[GameObjectInfo],
-) -> None:
-    prefab_doc = next(
-        (d for d in docs if d.file_id == pi.file_id and d.class_id == 1001), None
-    )
-    if prefab_doc is None:
-        return
-    root_go_id: int | None = None
-    for doc in docs:
-        if doc.class_id == 1:
-            inst_ref = doc.data.get("m_PrefabInstance", {})
-            if isinstance(inst_ref, dict) and int(inst_ref.get("fileID", 0)) == pi.file_id:
-                root_go_id = doc.file_id
-                break
-    if root_go_id is None:
-        for doc in docs:
-            if doc.class_id not in (4, 224):
-                continue
-            inst_ref = doc.data.get("m_PrefabInstance", {})
-            if isinstance(inst_ref, dict) and int(inst_ref.get("fileID", 0)) == pi.file_id:
-                root_go_id = transform_to_go.get(doc.file_id)
-                break
-    go = go_by_id.get(root_go_id) if root_go_id else None
-    if go is None:
-        if prefab_doc.stripped:
-            return
-        go = _placeholder_for_instance(pi, prefab_doc, docs, transform_to_go)
-        go_by_id[go.file_id] = go
-        game_objects.append(go)
-    go.is_prefab_instance = True
-    go.prefab_source = pi.source_prefab
-    go.prefab_override_count = pi.modification_count
-    _apply_name_override(prefab_doc, go)
+def _apply_name_override(prefab_doc: Doc, go: GameObjectInfo, root_ids: set[int]) -> None:
+    """Rename the node from the m_Name override of the source root (not of a child inside it).
 
-
-def _placeholder_for_instance(
-    pi: PrefabInstanceInfo,
-    prefab_doc: Doc,
-    docs: list[Doc],
-    transform_to_go: dict[int, int],
-) -> GameObjectInfo:
-    """Stand-in for a prefab instance that has no stripped GameObject in this file.
-
-    Unity writes stripped objects only when something refers to them, so an untouched
-    instance exists as a PrefabInstance document alone.
+    When the source cannot be read the root is unknown, and the first m_Name override is used.
     """
-    mods = prefab_doc.data.get("m_Modification", {})
-    parent = mods.get("m_TransformParent", {}) if isinstance(mods, dict) else {}
-    # SceneRoots lists a root instance by its PrefabInstance id; a child is listed by its stripped transform.
-    transform_fid = pi.file_id
-    for doc in docs:
-        if doc.class_id in (4, 224) and doc.stripped:
-            ref = doc.data.get("m_PrefabInstance", {})
-            if isinstance(ref, dict) and int(ref.get("fileID", 0)) == pi.file_id:
-                transform_fid = doc.file_id
-                break
-    transform_to_go[transform_fid] = pi.file_id
-    go = GameObjectInfo(
-        file_id=pi.file_id,
-        name=Path(pi.source_prefab).stem if pi.source_prefab else "PrefabInstance",
-        active=True,
-        transform_file_id=transform_fid,
-        stripped=False,
-    )
-    if isinstance(parent, dict):
-        go.father_transform_id = int(parent.get("fileID", 0) or 0)
-    return go
-
-
-def _apply_name_override(prefab_doc: Doc, go: GameObjectInfo) -> None:
     mods = prefab_doc.data.get("m_Modification", {})
     if not isinstance(mods, dict):
         return
@@ -378,7 +418,9 @@ def _apply_name_override(prefab_doc: Doc, go: GameObjectInfo) -> None:
     for mod in modifications:
         if not isinstance(mod, dict):
             continue
-        if mod.get("propertyPath") == "m_Name" and mod.get("value") is not None:
+        if mod.get("propertyPath") != "m_Name" or mod.get("value") in (None, ""):
+            continue
+        if not root_ids or _file_id(mod.get("target")) in root_ids:
             go.name = str(mod["value"])
             break
 
@@ -386,7 +428,7 @@ def _apply_name_override(prefab_doc: Doc, go: GameObjectInfo) -> None:
 def format_go_line(go: GameObjectInfo, index: ProjectIndex | None = None) -> str:
     """One-line summary: ``Name [Comp1, Comp2]`` with inactive / prefab markers."""
     parts = []
-    for c in go.components:
+    for c in go.shown_components():
         if c.class_id == 114 and index:
             if c.script_guid:
                 parts.append(script_label(c.script_guid, index).replace("Script ", ""))
@@ -410,7 +452,7 @@ def collect_missing_scripts(parsed: ParsedFile, index: ProjectIndex) -> list[dic
     """MonoBehaviours with missing or zero script guid."""
     missing: list[dict[str, Any]] = []
     for go in parsed.game_objects:
-        for comp in go.components:
+        for comp in go.shown_components():
             if comp.class_id != 114:
                 continue
             guid = comp.script_guid
@@ -436,18 +478,12 @@ def walk_hierarchy(
     go_id = parsed.transform_to_go.get(transform_id)
     if go_id is None:
         return []
-    go = next((g for g in parsed.game_objects if g.file_id == go_id), None)
-    if go is None:
-        return []
-    rows: list[tuple[int, GameObjectInfo]] = [(depth, go)]
-    for child_tid in go.children_transform_ids:
-        rows.extend(
-            walk_hierarchy(
-                parsed,
-                child_tid,
-                depth=depth + 1,
-                max_depth=max_depth,
-                index=index,
-            )
-        )
+    rows: list[tuple[int, GameObjectInfo]] = []
+    stack = [(depth, parsed.nodes[go_id])]
+    while stack:
+        level, go = stack.pop()
+        if max_depth is not None and level > max_depth:
+            continue
+        rows.append((level, go))
+        stack.extend((level + 1, child) for child in reversed(parsed.children(go)))
     return rows
