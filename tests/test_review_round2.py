@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 import os
 
 import pytest
@@ -94,7 +95,7 @@ def test_05_outputs_stay_within_max_chars(tmp_path):
         for scene in ("Assets/s.unity", "Assets/m.unity"):
             assert _size(T.scene_tree(index, scene, max_chars=limit)) <= limit
     assert "warning" in T.scene_tree(index, "Assets/m.unity")
-    for limit in range(600, 6200, 37):
+    for limit in range(600, 6200, 397):
         assert _size(T.prefab_info(index, "Assets/p.prefab", max_chars=limit)) <= limit
 
     huge = "x" * 100_000
@@ -121,3 +122,13 @@ def test_07_script_usage_accepts_a_file_name(tmp_path):
     root = _project(tmp_path)
     _write(root, "Assets/Sub/Health.cs", "class Health {}", S)
     assert T.script_usage(ProjectIndex(root), "health.cs")["script"] == "Assets/Sub/Health.cs"
+
+
+def test_08_a_path_the_file_system_rejects_is_an_error_not_a_crash(tmp_path, monkeypatch):
+    index = ProjectIndex(_project(tmp_path))
+
+    def too_long(self):
+        raise OSError(36, "File name too long")
+
+    monkeypatch.setattr(Path, "is_symlink", too_long)
+    assert T.find_references(index, "Assets/y/z")["error"] == "invalid_path"

@@ -52,7 +52,10 @@ def safe_path(project_root: Path | str, relative_or_absolute: Path | str) -> Pat
         raise ValueError(f"Invalid Unity project root: {root}")
 
     raw = Path(relative_or_absolute)
-    candidate = (root / raw).resolve() if not raw.is_absolute() else raw.resolve()
+    try:
+        candidate = (root / raw).resolve() if not raw.is_absolute() else raw.resolve()
+    except OSError as exc:  # e.g. a name too long for the file system
+        raise ValueError(f"Invalid path: {exc.strerror}") from exc
 
     try:
         candidate.relative_to(root)
@@ -66,7 +69,11 @@ def safe_path(project_root: Path | str, relative_or_absolute: Path | str) -> Pat
     part = root
     for segment in rel.parts:
         part = part / segment
-        if part.is_symlink():
+        try:
+            linked = part.is_symlink()
+        except OSError as exc:
+            raise ValueError(f"Invalid path: {exc.strerror}") from exc
+        if linked:
             resolved_link = part.resolve()
             try:
                 resolved_link.relative_to(root)
