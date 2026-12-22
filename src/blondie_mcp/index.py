@@ -54,6 +54,8 @@ class ProjectIndex:
     _reads: int = 0
     # Folder assets: resolvable as reference targets, but not listed or counted as assets.
     folders: set[str] = field(default_factory=set)
+    # Links under Assets/, Packages/ and local packages that lead outside and so are not read.
+    skipped_links: list[str] = field(default_factory=list)
     # model.py: asset path -> (mtime, size, root entry as written in that file) of source prefabs
     source_roots: dict[str, tuple] = field(default_factory=dict)
 
@@ -84,13 +86,15 @@ class ProjectIndex:
         seen_paths: set[str] = set()
         folders: set[str] = set()
         inside = (self.project_root,)
+        skipped_links: list[str] = []
 
         for root in (self.project_root / "Assets", self.project_root / "Packages"):
             if not root.is_dir():
                 continue
             # Only an embedded package's own Library (Packages/<name>/Library) is Unity's cache.
             library_depth = 1 if root.name == "Packages" else None
-            for meta_path, st, asset_kind in _walk_metas(root, inside, library_depth=library_depth):
+            links: list[str] = []
+            for meta_path, st, asset_kind in _walk_metas(root, inside, library_depth=library_depth, skipped=links):
                 if not asset_kind:
                     continue
                 asset_path = meta_path.with_suffix("")
@@ -99,10 +103,12 @@ class ProjectIndex:
                 if asset_kind == "folder":
                     folders.add(rel)
                 self._ingest_meta(meta_path, rel, rel, source="project", force=force, st=st)
+            skipped_links.extend(Path(p).relative_to(self.project_root).as_posix() for p in links)
 
         # Local "file:" packages are under active development, so rescan them every time.
         for name, pkg_root in self.local_packages():
-            for meta_path, st, asset_kind in _walk_metas(pkg_root, (pkg_root, *inside), library_depth=0):
+            links = []
+            for meta_path, st, asset_kind in _walk_metas(pkg_root, (pkg_root, *inside), library_depth=0, skipped=links):
                 if not asset_kind:
                     continue
                 inner = meta_path.relative_to(pkg_root).with_suffix("").as_posix()
@@ -111,6 +117,7 @@ class ProjectIndex:
                 if asset_kind == "folder":
                     folders.add(rel)
                 self._ingest_meta(meta_path, rel, rel, source="package", force=force, st=st)
+            skipped_links.extend(f"Packages/{name}/{Path(p).relative_to(pkg_root).as_posix()}" for p in links)
 
         pkg_cache = self.project_root / "Library" / "PackageCache"
         if packages and pkg_cache.is_dir():
@@ -134,6 +141,7 @@ class ProjectIndex:
 
         self._rebuild_maps()
         self.folders = folders
+        self.skipped_links = sorted(skipped_links)
         self._rebuild_type_lists()
         self._last_refresh = time.monotonic()
 
@@ -267,6 +275,22 @@ class ProjectIndex:
             "once, then run this again."
         )
 
+    def links_warning(self) -> str | None:
+        """Explain false "missing" results caused by links that are not followed."""
+        links = self.skipped_links
+        if not links:
+            return None
+        shown = ", ".join(p if len(p) <= 80 else "..." + p[-77:] for p in links[:3])
+        more = f" and {len(links) - 3} more" if len(links) > 3 else ""
+        return (
+            f"Not read, because they link to outside the project: {shown}{more}. "
+            "References to assets behind them will look missing even if they are fine."
+        )
+
+    def missing_warning(self) -> str | None:
+        """Every known reason a "missing" result may be false."""
+        return " ".join(filter(None, (self.packages_warning(), self.links_warning()))) or None
+
     def project_path_to_guid_items(self) -> list[tuple[str, str]]:
         """Paths/guids for project assets only (excludes PackageCache)."""
         return [
@@ -385,17 +409,22 @@ def _within(real: str, roots: tuple[Path, ...]) -> bool:
     return any(path == r or r in path.parents for r in roots)
 
 
-def _walk_metas(root: Path, allowed: tuple[Path, ...], library_depth: int | None = None):
+def _walk_metas(
+    root: Path, allowed: tuple[Path, ...], library_depth: int | None = None, skipped: list[str] | None = None
+):
     """Yield (meta_path, stat, "file" | "folder" | None for the paired asset) using scandir.
 
     Folders Unity ignores (``.x``, ``x~``) are skipped, and a folder named Library at ``library_depth``
     (0: directly in ``root``). scandir gives the stat for free on Windows.
 
     Directory symlinks are not followed. A junction or file link is read only if it resolves inside
-    ``allowed``, and each folder is walked once, so a junction cycle ends.
+    ``allowed``, and each folder is walked once, so a junction cycle ends. Links leading outside
+    ``allowed`` are added to ``skipped``.
     """
     real_root = os.path.realpath(root)
+    skipped = [] if skipped is None else skipped
     if not _within(real_root, allowed):
+        skipped.append(str(root))
         return
     stack = [(str(root), 0, real_root)]
     junctions: list[tuple[str, int, str]] = []  # walked last, so real paths are preferred
@@ -426,11 +455,15 @@ def _walk_metas(root: Path, allowed: tuple[Path, ...], library_depth: int | None
                         target = os.path.realpath(e.path)
                         if _within(target, allowed):
                             junctions.append((e.path, depth + 1, target))
+                        else:
+                            skipped.append(e.path)
                         continue
                     stack.append((e.path, depth + 1, os.path.join(real, e.name)))
-                elif e.name.endswith(".meta") and not _unity_ignores(e.name[:-5]):
-                    if e.is_symlink() and not _within(os.path.realpath(e.path), allowed):
-                        continue
+                    continue
+                if e.is_symlink() and not _unity_ignores(e.name) and not _within(os.path.realpath(e.path), allowed):
+                    skipped.append(e.path)
+                    continue
+                if e.name.endswith(".meta") and not _unity_ignores(e.name[:-5]):
                     yield Path(e.path), e.stat(), kinds.get(e.name[:-5])
             except OSError:
                 continue

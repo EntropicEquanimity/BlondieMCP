@@ -144,6 +144,7 @@ Design notes are in [docs/SPEC.md](docs/SPEC.md). Fixture projects and their del
 - Only text-serialized assets are parsed; binary ones are reported as unsupported.
 - Reads serialized state only: no runtime values, no Editor-only state, no script source analysis beyond class names.
 - Files over 20 MB are not parsed.
+- Junctions and symlinks that lead outside the project are not read, so assets behind them show as missing (the output says so).
 
 ## License
 
