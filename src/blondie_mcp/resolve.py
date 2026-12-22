@@ -24,8 +24,8 @@ _REF = re.compile(
 )
 
 
-def class_name_for_id(class_id: int) -> str:
-    return CLASS_NAMES.get(class_id, f"Class{class_id}")
+def class_name_for_id(class_id: int, type_name: str = "") -> str:
+    return CLASS_NAMES.get(class_id) or type_name or f"Class{class_id}"
 
 
 def format_reference(
@@ -84,7 +84,7 @@ def _resolve_ids(
             if obj.class_id == 1:  # GameObject
                 name = obj.data.get("m_Name", "?")
                 return f"GameObject '{name}'"
-            return f"{class_name_for_id(obj.class_id)} &{file_id}"
+            return f"{class_name_for_id(obj.class_id, obj.type_name)} &{file_id}"
 
     if file_id != 0:
         return f"fileID:{file_id}"

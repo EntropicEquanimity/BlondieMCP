@@ -47,6 +47,8 @@ class ProjectIndex:
     _last_refresh: float = 0.0
     _packages_scanned: bool = False
     _reads: int = 0
+    # Folder assets: resolvable as reference targets, but not listed or counted as assets.
+    folders: set[str] = field(default_factory=set)
     # model.py: asset path -> (mtime, size, root entry as written in that file) of source prefabs
     source_roots: dict[str, tuple] = field(default_factory=dict)
 
@@ -76,34 +78,41 @@ class ProjectIndex:
             self._packages_scanned = False
 
         seen_paths: set[str] = set()
+        folders: set[str] = set()
 
         for root in (self.project_root / "Assets", self.project_root / "Packages"):
             if not root.is_dir():
                 continue
-            for meta_path, st, asset_exists in _walk_metas(root, skip_dirs={"Library"}):
-                if not asset_exists:
+            # Only an embedded package's own Library (Packages/<name>/Library) is Unity's cache.
+            library_depth = 1 if root.name == "Packages" else None
+            for meta_path, st, asset_kind in _walk_metas(root, library_depth=library_depth):
+                if not asset_kind:
                     continue
                 asset_path = meta_path.with_suffix("")
                 rel = _relative(self.project_root, asset_path)
                 seen_paths.add(rel)
+                if asset_kind == "folder":
+                    folders.add(rel)
                 self._ingest_meta(meta_path, rel, source="project", force=force, st=st)
 
         # Local "file:" packages are under active development, so rescan them every time.
         for name, pkg_root in self.local_packages():
-            for meta_path, st, asset_exists in _walk_metas(pkg_root, skip_dirs={".git", "Library"}):
-                if not asset_exists:
+            for meta_path, st, asset_kind in _walk_metas(pkg_root, skip_dirs={".git"}, library_depth=0):
+                if not asset_kind:
                     continue
                 inner = meta_path.relative_to(pkg_root).with_suffix("").as_posix()
                 rel = f"Packages/{name}/{inner}"
                 seen_paths.add(rel)
+                if asset_kind == "folder":
+                    folders.add(rel)
                 self._ingest_meta(meta_path, rel, source="package", force=force, st=st)
 
         pkg_cache = self.project_root / "Library" / "PackageCache"
         if packages and pkg_cache.is_dir():
-            for meta_path, st, asset_exists in _walk_metas(pkg_cache):
+            for meta_path, st, asset_kind in _walk_metas(pkg_cache):
                 rel_meta = _relative(self.project_root, meta_path)
                 seen_paths.add(rel_meta)
-                if asset_exists:
+                if asset_kind == "file":
                     rel_asset = _relative(self.project_root, meta_path.with_suffix(""))
                     seen_paths.add(rel_asset)
                     self._ingest_meta(meta_path, rel_asset, source="package", force=force, st=st)
@@ -122,6 +131,7 @@ class ProjectIndex:
                 self.guid_to_path.pop(g, None)
                 self.guid_source.pop(g, None)
 
+        self.folders = folders
         self._rebuild_type_lists()
         self._last_refresh = time.monotonic()
 
@@ -224,7 +234,7 @@ class ProjectIndex:
         return [
             (path, guid)
             for path, guid in sorted(self.path_to_guid.items())
-            if self.guid_source.get(guid, "project") == "project"
+            if self.guid_source.get(guid, "project") == "project" and path not in self.folders
         ]
 
     def _ingest_meta(
@@ -359,27 +369,37 @@ def _classify(path: str) -> AssetType:
         return "scriptableobject"
     return "other"
 
-def _walk_metas(root: Path, skip_dirs: set[str] | None = None):
-    """Yield (meta_path, stat, paired_asset_exists) using scandir (stat comes free on Windows).
+def _walk_metas(root: Path, skip_dirs: set[str] | None = None, library_depth: int | None = None):
+    """Yield (meta_path, stat, "file" | "folder" | None for the paired asset) using scandir.
+
+    ``skip_dirs`` are skipped at any depth; a folder named Library only at ``library_depth`` (0: directly
+    in ``root``). scandir gives the stat for free on Windows.
 
     Does not follow directory symlinks/junctions, so the walk can never leave the project folder.
     """
-    stack = [str(root)]
+    stack = [(str(root), 0)]
     while stack:
-        d = stack.pop()
+        d, depth = stack.pop()
         try:
             with os.scandir(d) as it:
                 entries = list(it)
         except OSError:
             continue
-        files = {e.name for e in entries if e.is_file(follow_symlinks=False)}
+        kinds: dict[str, str] = {}
+        for e in entries:
+            if e.is_file(follow_symlinks=False):
+                kinds[e.name] = "file"
+            elif e.is_dir(follow_symlinks=False):
+                kinds[e.name] = "folder"
         for e in entries:
             try:
                 if e.is_dir(follow_symlinks=False):
                     if skip_dirs and e.name in skip_dirs:
                         continue
-                    stack.append(e.path)
+                    if e.name == "Library" and depth == library_depth:
+                        continue
+                    stack.append((e.path, depth + 1))
                 elif e.name.endswith(".meta"):
-                    yield Path(e.path), e.stat(), e.name[:-5] in files
+                    yield Path(e.path), e.stat(), kinds.get(e.name[:-5])
             except OSError:
                 continue

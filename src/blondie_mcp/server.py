@@ -195,8 +195,8 @@ def create_server() -> MCPServer:
     @mcp.tool(
         name="script_usage",
         description=(
-            "Find a C# script by class name (e.g. Health): path, guid, and every scene/prefab/asset "
-            "that references it, with GameObject names when applicable."
+            "Find a C# script by class name (e.g. Health) or .cs path: path, guid, and every scene/prefab/asset "
+            "that references it, with GameObject names when applicable. Lists other scripts with the same name."
         ),
         structured_output=False,
     )

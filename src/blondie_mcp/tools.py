@@ -22,6 +22,7 @@ from blondie_mcp.yamlparse import parse_unity_file
 DEFAULT_MAX_CHARS = 6000
 STRING_LIMIT = 200
 SKIPPED_SAMPLES = 5
+OTHER_SCRIPTS = 10
 
 _GUID_IN_TEXT = re.compile(r"\bguid:\s*([0-9a-f]{32})\b", re.IGNORECASE)
 
@@ -256,7 +257,9 @@ def scriptable_object(
     if isinstance(parsed_file, dict):
         return parsed_file
     docs = parsed_file
-    mb = next((d for d in docs if d.class_id == 114), None)
+    # &11400000 is the asset's main object; other MonoBehaviour documents are sub-assets.
+    behaviours = [d for d in docs if d.class_id == 114]
+    mb = next((d for d in behaviours if d.file_id == 11400000), behaviours[0] if behaviours else None)
     if mb is None:
         return _err("not_scriptable", "No MonoBehaviour document found in asset.")
     script_ref = mb.data.get("m_Script", {})
@@ -391,9 +394,11 @@ def script_usage(
     max_chars: int = DEFAULT_MAX_CHARS,
 ) -> dict[str, Any]:
     index.refresh()
-    script_path, guid = _find_script_by_class(index, class_name)
-    if script_path is None or guid is None:
+    scripts = _find_script_by_class(index, class_name)
+    if not scripts:
         return _err("script_not_found", f"No script class matching {class_name!r} in the project.")
+    script_path, guid = scripts[0]
+    others = [path for path, _ in scripts[1:]]
     usages: list[dict[str, Any]] = []
     skipped: list[dict[str, str]] = []
     for rel in _scan_paths(index):
@@ -421,10 +426,14 @@ def script_usage(
         "class_name": class_name,
         "script": script_path,
         "guid": guid,
-        "usages": usages,
     }
+    if others:
+        out["other_scripts"] = others[:OTHER_SCRIPTS]
+        out["other_scripts_total"] = len(others)
+        out["note"] = "Other scripts share this name; pass one of their paths as class_name to see its usages."
+    out["usages"] = usages
     _add_skipped(out, skipped)
-    return _cap_dict(out, max_chars)
+    return _cap_dict(out, max_chars, trim_order=("usages", "other_scripts"))
 
 
 # --- helpers ---
@@ -532,7 +541,9 @@ def _resolve_object(parsed: ParsedFile, spec: str) -> tuple[Any, dict[str, str] 
             return None, _err("not_found", f"No GameObject with fileID {fid}.")
         return go, None
 
-    if "/" in spec:
+    matches = parsed.game_object_by_name(spec)
+    # A name may itself contain "/", so it is a path only when no object is called that.
+    if not matches and "/" in spec:
         parts = spec.split("/")
         roots = parsed.hierarchy_roots()
         current = next((g for g in roots if g.name == parts[0]), None)
@@ -545,7 +556,6 @@ def _resolve_object(parsed: ParsedFile, spec: str) -> tuple[Any, dict[str, str] 
             current = child
         return current, None
 
-    matches = parsed.game_object_by_name(spec)
     if not matches:
         return None, _err("not_found", f"No GameObject named {spec!r}.")
     if len(matches) > 1:
@@ -706,18 +716,18 @@ def _structure_contains_guid(data: Any, guid: str) -> bool:
     return False
 
 
-def _find_script_by_class(index: ProjectIndex, class_name: str) -> tuple[str | None, str | None]:
-    from blondie_mcp.resolve import _script_class_name
-
-    target = class_name.lower()
-    for path, guid in index.path_to_guid.items():
-        if not path.endswith(".cs"):
-            continue
-        if Path(path).stem.lower() == target:
-            return path, guid
-        if _script_class_name(path, index).lower() == target:
-            return path, guid
-    return None, None
+def _find_script_by_class(index: ProjectIndex, class_name: str) -> list[tuple[str, str]]:
+    """(path, guid) of every script matching a class name or a .cs path; project scripts come first."""
+    target = class_name.replace("\\", "/").lower()
+    by_path = target.endswith(".cs")
+    found = [
+        (path, guid)
+        for path, guid in index.path_to_guid.items()
+        if path.endswith(".cs")
+        and path not in index.folders
+        and (path.lower() if by_path else Path(path).stem.lower()) == target
+    ]
+    return sorted(found, key=lambda s: (index.guid_source.get(s[1], "project") != "project", s[0]))
 
 
 def _json_size(obj: Any) -> int:

@@ -39,6 +39,10 @@ Use an Editor-based server when you need to *drive* Unity. Use BlondieMCP when y
 
 Every answer is size-capped (`max_chars`, default 6000) and ends with a `more_available` note when cut. Binary-serialized assets are reported as unsupported.
 
+## Unity versions
+
+Tested on public and private projects from Unity 2022.3 LTS to 6000.7, and it still reads older ones (2019.4 and up were checked). Coverage of 6000.4 and 6000.6 is thin. Only text serialization is supported.
+
 ## Setup
 
 You need [uv](https://docs.astral.sh/uv/) (it fetches Python and the package for you). Then, from inside your Unity project folder:
@@ -139,7 +143,7 @@ Design notes are in [docs/SPEC.md](docs/SPEC.md). Fixture projects and their del
 
 - Only text-serialized assets are parsed; binary ones are reported as unsupported.
 - Reads serialized state only: no runtime values, no Editor-only state, no script source analysis beyond class names.
-- Class IDs not in the built-in table appear as `Class<id>`.
+- Files over 20 MB are not parsed.
 
 ## License
 
