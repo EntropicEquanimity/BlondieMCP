@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,15 @@ from blondie_mcp.yamlparse import (
 # Root (GameObject, Transform) fileIDs of an imported model; the second pair is the pre-2019 numbering.
 _MODEL_ROOTS = ((919132149155446097, -8679921383154817045), (100000, 400000))
 _MODEL_SUFFIXES = (".fbx", ".obj", ".blend", ".dae", ".3ds", ".gltf", ".glb")
+# "//RootNode" entries of a model .meta, by class id (1 GameObject, 4 Transform), in its two table formats:
+# fileIDToRecycleName ("100006: //RootNode", class = id // 100000) and internalIDToNameTable.
+_ROOT_NODE_PATTERNS = {
+    cls: (
+        re.compile(rf"^\s+({cls}\d{{5}}): //RootNode[ \t]*$", re.MULTILINE),
+        re.compile(rf"^\s+{cls}: (-?\d{{1,20}})[ \t]*\n\s+second: //RootNode[ \t]*$", re.MULTILINE),
+    )
+    for cls in (1, 4)
+}
 
 
 @dataclass
@@ -289,7 +299,7 @@ def _resolve_roots(
     if not rel:
         return ()
     if rel.lower().endswith(_MODEL_SUFFIXES):
-        return _MODEL_ROOTS
+        return _model_roots(rel, index)
     if not rel.endswith(".prefab"):
         return ()
     try:
@@ -316,6 +326,27 @@ def _resolve_roots(
         ((instance_id ^ go) & mask, (instance_id ^ transform) & mask)
         for go, transform in _source_roots(source_guid, index, resolved)
     )
+
+
+def _model_roots(rel: str, index: ProjectIndex) -> tuple[tuple[int, int], ...]:
+    """Root ids as the model's .meta names them; the usual Unity values for whatever it does not name."""
+    try:
+        path = safe_path(index.project_root, rel + ".meta")
+        stat = path.stat()
+        cached = index.source_roots.get(rel)
+        if cached and cached[:2] == (stat.st_mtime, stat.st_size):
+            return cached[2]
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except (OSError, ValueError):
+        return _MODEL_ROOTS
+    ids: list[tuple[int, ...]] = []
+    for position, patterns in enumerate(_ROOT_NODE_PATTERNS.values()):
+        match = next((m for m in (p.search(text) for p in patterns) if m), None)
+        ids.append((int(match.group(1)),) if match else tuple(pair[position] for pair in _MODEL_ROOTS))
+    game_objects, transforms = ids
+    roots = tuple((go, transform) for go in game_objects for transform in transforms)
+    index.source_roots[rel] = (stat.st_mtime, stat.st_size, roots)
+    return roots
 
 
 def _read_root_entry(path: Path) -> tuple[str, int, Any] | None:
@@ -362,7 +393,7 @@ def _instance_node(
 def _parse_component(doc: Doc) -> ComponentInfo:
     from blondie_mcp.yamlparse import CLASS_NAMES
 
-    name = CLASS_NAMES.get(doc.class_id, f"Class{doc.class_id}")
+    name = CLASS_NAMES.get(doc.class_id) or doc.type_name or f"Class{doc.class_id}"
     script_guid = None
     if doc.class_id == 114:
         script_ref = doc.data.get("m_Script", {})

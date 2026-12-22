@@ -16,6 +16,9 @@ _DOC_HEADER = re.compile(
     re.MULTILINE,
 )
 
+# The single top-level key of a document ("MeshCollider:"): its class name.
+_TYPE_KEY = re.compile(r"([A-Za-z_]\w{0,63}):[ \t]*\r?(?:\n|$)")
+
 _LFS_PREFIX = b"version https://git-lfs.github.com/spec/"
 
 
@@ -104,6 +107,7 @@ class Doc:
     file_id: int
     stripped: bool
     data: dict[str, Any]
+    type_name: str = ""
 
 
 def is_text_serialization(content: bytes | str) -> bool:
@@ -178,8 +182,9 @@ def parse_unity_yaml(text: str) -> list[Doc]:
     result: list[Doc] = []
     for class_id, file_id, stripped, body in split_unity_docs(text):
         data = parse_doc_body(body)
+        key = _TYPE_KEY.match(body)
         result.append(
-            Doc(class_id=class_id, file_id=file_id, stripped=stripped, data=data)
+            Doc(class_id=class_id, file_id=file_id, stripped=stripped, data=data, type_name=key[1] if key else "")
         )
     return result
 
