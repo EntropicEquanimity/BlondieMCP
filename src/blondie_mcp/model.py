@@ -190,11 +190,9 @@ def build_model(
 
     root_ids = _link_hierarchy(docs, game_objects, nodes, transform_to_go, child_order)
 
-    is_variant = _looks_like_variant(docs)
-    variant_source = None
-    if is_variant:
-        tops = [nodes[i] for i in root_ids if nodes[i].is_prefab_instance]
-        variant_source = tops[0].prefab_source if tops else None
+    # A variant's root is a PrefabInstance; GameObjects added under it do not change that.
+    is_variant = bool(root_ids) and all(nodes[i].is_prefab_instance for i in root_ids)
+    variant_source = nodes[root_ids[0]].prefab_source if is_variant else None
 
     return ParsedFile(
         path=path,
@@ -211,7 +209,10 @@ def build_model(
 
 
 def _file_id(ref: Any) -> int:
-    return int(ref.get("fileID", 0) or 0) if isinstance(ref, dict) else 0
+    try:
+        return int(ref.get("fileID", 0) or 0) if isinstance(ref, dict) else 0
+    except (TypeError, ValueError):
+        return 0
 
 
 def _link_hierarchy(
@@ -260,14 +261,6 @@ def _link_hierarchy(
             roots.append(go.file_id)
             visit(go.file_id)
     return roots
-
-
-def _looks_like_variant(docs: list[Doc]) -> bool:
-    """Prefab variant files are primarily a non-stripped PrefabInstance."""
-    has_root_go = any(d.class_id == 1 and not d.stripped for d in docs)
-    if has_root_go:
-        return False
-    return any(d.class_id == 1001 and not d.stripped for d in docs)
 
 
 def _parse_game_object(doc: Doc) -> GameObjectInfo:

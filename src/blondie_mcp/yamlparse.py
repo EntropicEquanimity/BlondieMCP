@@ -21,6 +21,15 @@ _TYPE_KEY = re.compile(r"([A-Za-z_]\w{0,63}):[ \t]*\r?(?:\n|$)")
 
 _LFS_PREFIX = b"version https://git-lfs.github.com/spec/"
 
+_SURROGATE = re.compile("[\ud800-\udfff]")
+
+
+def clean_text(text: str) -> str:
+    """Join UTF-16 surrogate pairs (how Unity writes emoji) and replace lone ones, which cannot be encoded."""
+    if not _SURROGATE.search(text):
+        return text
+    return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+
 
 def _unity_loader(base: type) -> type:
     """A safe loader that keeps Unity's plain strings as strings.
@@ -29,6 +38,11 @@ def _unity_loader(base: type) -> type:
     """
 
     class UnityLoader(base):  # type: ignore[misc, valid-type]
+        def construct_scalar(self, node: Any) -> Any:
+            if isinstance(node, yaml.ScalarNode):
+                node.value = clean_text(node.value)
+            return super().construct_scalar(node)
+
         def construct_mapping(self, node: Any, deep: bool = False) -> dict[Any, Any]:
             mapping = super().construct_mapping(node, deep)
             # Names stay as written, so objects called null, 007 or 1.50 are not converted.
@@ -47,6 +61,12 @@ def _unity_loader(base: type) -> type:
         first: [(tag, rx) for tag, rx in resolvers if not tag.endswith((":bool", ":timestamp", ":value", ":merge"))]
         for first, resolvers in base.yaml_implicit_resolvers.items()
     }
+    # Unity writes none of these tags; keep them to types that can be printed as JSON.
+    for tag in ("binary", "timestamp"):
+        UnityLoader.add_constructor(f"tag:yaml.org,2002:{tag}", UnityLoader.construct_scalar)
+    UnityLoader.add_constructor(
+        "tag:yaml.org,2002:set", lambda loader, node: list(loader.construct_mapping(node, deep=True))
+    )
     return UnityLoader
 
 
@@ -158,13 +178,22 @@ def split_unity_docs(text: str) -> list[tuple[int, int, bool, str]]:
     return docs
 
 
+def _reject_aliases(body: str, loader: type) -> None:
+    """Unity writes no YAML aliases, and they can expand without bound or contain themselves."""
+    if "&" in body and "*" in body:  # an alias needs both an anchor and a *name
+        if any(isinstance(event, yaml.AliasEvent) for event in yaml.parse(body, Loader=loader)):
+            raise ValueError("YAML aliases are not supported")
+
+
 def parse_doc_body(body: str) -> dict[str, Any]:
     """Parse a single document body (starts with e.g. ``GameObject:``)."""
     if not body.strip():
         return {}
     try:
+        _reject_aliases(body, _Loader)
         parsed = yaml.load(body, Loader=_Loader)
     except yaml.YAMLError:
+        _reject_aliases(body, _SafeLoader)
         parsed = yaml.load(body, Loader=_SafeLoader)
     if parsed is None:
         return {}
