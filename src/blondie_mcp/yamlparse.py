@@ -16,7 +16,39 @@ _DOC_HEADER = re.compile(
     re.MULTILINE,
 )
 
-_Loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+_LFS_PREFIX = b"version https://git-lfs.github.com/spec/"
+
+
+def _unity_loader(base: type) -> type:
+    """A safe loader that keeps Unity's plain strings as strings.
+
+    Unity writes bools as 0/1, so names like On, Off, Yes or No are text; ``=`` and ``<<`` are text too.
+    """
+
+    class UnityLoader(base):  # type: ignore[misc, valid-type]
+        def construct_mapping(self, node: Any, deep: bool = False) -> dict[Any, Any]:
+            mapping = super().construct_mapping(node, deep)
+            # Names stay as written, so objects called null, 007 or 1.50 are not converted.
+            raw = {
+                k.value: v.value
+                for k, v in node.value
+                if k.value in ("m_Name", "propertyPath", "value") and isinstance(v, yaml.ScalarNode)
+            }
+            if "m_Name" in raw:
+                mapping["m_Name"] = raw["m_Name"]
+            if raw.get("propertyPath") == "m_Name" and "value" in raw:
+                mapping["value"] = raw["value"]
+            return mapping
+
+    UnityLoader.yaml_implicit_resolvers = {
+        first: [(tag, rx) for tag, rx in resolvers if not tag.endswith((":bool", ":timestamp", ":value", ":merge"))]
+        for first, resolvers in base.yaml_implicit_resolvers.items()
+    }
+    return UnityLoader
+
+
+_SafeLoader = _unity_loader(yaml.SafeLoader)
+_Loader = _unity_loader(yaml.CSafeLoader) if hasattr(yaml, "CSafeLoader") else _SafeLoader
 
 CLASS_NAMES: dict[int, str] = {
     1: "GameObject",
@@ -94,6 +126,11 @@ def read_unity_file(path: Path) -> str | dict[str, str]:
             "note": f"File exceeds {_LARGE_FILE_BYTES} bytes",
         }
     raw = path.read_bytes()
+    if raw.startswith(_LFS_PREFIX):
+        return {
+            "error": "git_lfs_pointer",
+            "hint": "This file is a Git LFS pointer; its content is not downloaded. Run `git lfs pull`.",
+        }
     if not is_text_serialization(raw):
         return {"unsupported": "binary serialization"}
     return raw.decode("utf-8", errors="replace")
@@ -124,7 +161,7 @@ def parse_doc_body(body: str) -> dict[str, Any]:
     try:
         parsed = yaml.load(body, Loader=_Loader)
     except yaml.YAMLError:
-        parsed = yaml.load(body, Loader=yaml.SafeLoader)
+        parsed = yaml.load(body, Loader=_SafeLoader)
     if parsed is None:
         return {}
     if isinstance(parsed, dict):
@@ -152,4 +189,7 @@ def parse_unity_file(path: Path) -> list[Doc] | dict[str, str]:
     content = read_unity_file(path)
     if isinstance(content, dict):
         return content
-    return parse_unity_yaml(content)
+    try:
+        return parse_unity_yaml(content)
+    except Exception as exc:  # one bad file must not fail a whole-project tool
+        return {"error": "parse_error", "hint": f"Could not parse {path.name}: {type(exc).__name__}"}

@@ -21,6 +21,7 @@ from blondie_mcp.yamlparse import parse_unity_file
 
 DEFAULT_MAX_CHARS = 6000
 STRING_LIMIT = 200
+SKIPPED_SAMPLES = 5
 
 _GUID_IN_TEXT = re.compile(r"\bguid:\s*([0-9a-f]{32})\b", re.IGNORECASE)
 
@@ -45,7 +46,12 @@ _SCAN_SUFFIXES = (
     ".controller",
     ".anim",
     ".overrideController",
+    ".playable",
 )
+
+# Stated in find_references output so an empty result is not read as "unused".
+_SCANNED_NOTE = " ".join(_SCAN_SUFFIXES) + " ProjectSettings/*.asset"
+_MISSING_GUID = re.compile(r"MISSING\([0-9a-f]{32}\)")
 
 
 def project_overview(index: ProjectIndex, max_chars: int = DEFAULT_MAX_CHARS) -> dict[str, Any]:
@@ -111,18 +117,24 @@ def scene_tree(
         return _err("invalid_path", str(exc))
     if not path.suffix == ".unity":
         return _err("not_a_scene", "Path must be a .unity scene under the project.")
+    if not path.is_file():
+        return _not_found(scene)
     parsed = _load_parsed(path, index)
     if isinstance(parsed, dict):
         return parsed
     lines: list[str] = []
     filter_lower = path_filter.lower() if path_filter else None
     for root in parsed.hierarchy_roots():
-        tid = root.transform_file_id
-        if tid is None:
-            continue
-        _render_subtree(parsed, tid, 0, depth, [], filter_lower, index, lines)
+        _render_subtree(parsed, root, 0, depth, [], filter_lower, index, lines)
     text = "\n".join(lines) if lines else "(empty scene)"
-    return _cap_text(text, max_chars)
+    out = _cap_text(text, max_chars)
+    shown = out if isinstance(out, str) else out["tree"]
+    warning = index.packages_warning() if _MISSING_GUID.search(shown) else None
+    if not warning:
+        return out
+    if isinstance(out, str):
+        return f"{out}\nwarning: {warning}"
+    return {"warning": warning, **out}
 
 
 def object_detail(
@@ -137,30 +149,46 @@ def object_detail(
         path = safe_path(index.project_root, file)
     except (PermissionError, ValueError) as exc:
         return _err("invalid_path", str(exc))
+    if not path.is_file():
+        return _not_found(file)
     parsed = _load_parsed(path, index)
     if isinstance(parsed, dict):
-        return parsed if "error" in parsed or "unsupported" in parsed else _err("parse_failed", str(parsed))
+        return parsed
     go, err = _resolve_object(parsed, object)
     if err:
         return err
     comps_out = []
-    for comp in go.components:
-        fields = _component_fields(comp.data, index=index, parsed=parsed)
+    for comp in go.shown_components():
+        inherited = comp in go.inherited_components
+        fields = {} if inherited else _component_fields(comp.data, index=index, parsed=parsed)
         entry: dict[str, Any] = {"type": _component_type_label(comp, index)}
+        if inherited:
+            entry["from_source_prefab"] = True
         if fields:
             entry["fields"] = fields
         comps_out.append(entry)
-    out = {
+    out: dict[str, Any] = {
         "file": parsed.path,
         "game_object": _trunc(go.name),
         "active": go.active,
-        "components": comps_out,
     }
     if go.prefab_source:
         out["prefab"] = go.prefab_source
         if go.prefab_override_count:
             out["prefab_overrides"] = go.prefab_override_count
-    return _cap_dict(out, max_chars)
+    if go.is_prefab_instance:
+        overrides = _instance_transform(go)
+        if overrides:
+            out["transform_overrides"] = overrides
+    else:
+        transform = _transform_fields(parsed, go.transform_file_id)
+        if transform:
+            out["transform"] = transform
+    out["components"] = comps_out
+    warning = index.packages_warning() if _MISSING_GUID.search(json.dumps(out)) else None
+    if warning:
+        out = {"warning": warning, **out}
+    return _cap_dict(out, max_chars, nested="components")
 
 
 def prefab_info(
@@ -176,6 +204,8 @@ def prefab_info(
         return _err("invalid_path", str(exc))
     if path.suffix != ".prefab":
         return _err("not_a_prefab", "Path must be a .prefab under the project.")
+    if not path.is_file():
+        return _not_found(prefab)
     rel = _rel(index, path)
     guid = index.path_to_guid.get(rel)
     parsed = _load_parsed(path, index)
@@ -194,8 +224,7 @@ def prefab_info(
     overrides = sum(pi.modification_count for pi in parsed.prefab_instances)
     tree_lines: list[str] = []
     for root in roots:
-        if root.transform_file_id is not None:
-            _render_subtree(parsed, root.transform_file_id, 0, None, [], None, index, tree_lines)
+        _render_subtree(parsed, root, 0, None, [], None, index, tree_lines)
     used_in = _prefab_used_in(index, guid) if guid else []
     out: dict[str, Any] = {
         "prefab": rel,
@@ -207,7 +236,7 @@ def prefab_info(
     }
     if parsed.variant_source:
         out["variant_of"] = parsed.variant_source
-    return _cap_dict(out, max_chars)
+    return _cap_dict(out, max_chars, trim_order=("used_in", "nested_prefabs", "tree"))
 
 
 def scriptable_object(
@@ -221,6 +250,8 @@ def scriptable_object(
         path = safe_path(index.project_root, asset)
     except (PermissionError, ValueError) as exc:
         return _err("invalid_path", str(exc))
+    if not path.is_file():
+        return _not_found(asset)
     parsed_file = parse_unity_file(path)
     if isinstance(parsed_file, dict):
         return parsed_file
@@ -245,7 +276,7 @@ def scriptable_object(
         "script": script,
         "fields": fields,
     }
-    return _cap_dict(out, max_chars)
+    return _cap_dict(out, max_chars, nested="fields")
 
 
 def find_references(
@@ -259,7 +290,8 @@ def find_references(
     if err:
         return err
     hits: list[dict[str, Any]] = []
-    for rel in _scan_paths(index):
+    skipped: list[dict[str, str]] = []
+    for rel in _scan_paths(index) + _project_settings_paths(index):
         if path_hint and rel == path_hint:
             continue
         try:
@@ -270,15 +302,23 @@ def find_references(
             text = full.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
+        if _is_lfs_pointer(text):
+            skipped.append({"file": rel, "reason": "git_lfs_pointer"})
+            continue
         if guid not in text.lower():
             continue
         entry: dict[str, Any] = {"file": rel}
         if rel.endswith((".unity", ".prefab")):
-            names = _game_objects_referencing_guid(full, index, guid)
-            if names:
-                entry["game_objects"] = names
+            parsed = _load_parsed(full, index)
+            if isinstance(parsed, ParsedFile):
+                names = _game_objects_referencing_guid(parsed, guid)
+                if names:
+                    entry["game_objects"] = names
+            else:
+                skipped.append(_skip_entry(rel, parsed))
         hits.append(entry)
-    out = {"target": target, "guid": guid, "references": hits}
+    out: dict[str, Any] = {"target": target, "guid": guid, "scanned": _SCANNED_NOTE, "references": hits}
+    _add_skipped(out, skipped)
     return _cap_dict(out, max_chars)
 
 
@@ -292,14 +332,17 @@ def missing_references(
     files: list[str]
     if scene:
         try:
-            safe_path(index.project_root, scene)
+            path = safe_path(index.project_root, scene)
         except (PermissionError, ValueError) as exc:
             return _err("invalid_path", str(exc))
+        if not path.is_file():
+            return _not_found(scene)
         files = [_rel(index, safe_path(index.project_root, scene))]
     else:
-        files = [p for p in _scan_paths(index) if p.endswith((".unity", ".prefab", ".asset"))]
+        files = [p for p in _scan_paths(index) if p.endswith((".unity", ".prefab", ".asset", ".playable"))]
 
     grouped: list[dict[str, Any]] = []
+    skipped: list[dict[str, str]] = []
     for rel in sorted(files):
         try:
             full = safe_path(index.project_root, rel)
@@ -313,10 +356,14 @@ def missing_references(
                     issues["missing_scripts"].append(
                         {k: v for k, v in m.items() if k != "component_file_id"}
                     )
+            else:
+                skipped.append(_skip_entry(rel, parsed))
         try:
             text = full.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
+        if _is_lfs_pointer(text) and not rel.endswith((".unity", ".prefab")):
+            skipped.append({"file": rel, "reason": "git_lfs_pointer"})
         if not text.startswith("%YAML"):
             continue
         seen: set[str] = set()
@@ -333,6 +380,7 @@ def missing_references(
     if warning:
         out["warning"] = warning
     out["files"] = grouped
+    _add_skipped(out, skipped)
     return _cap_dict(out, max_chars)
 
 
@@ -347,6 +395,7 @@ def script_usage(
     if script_path is None or guid is None:
         return _err("script_not_found", f"No script class matching {class_name!r} in the project.")
     usages: list[dict[str, Any]] = []
+    skipped: list[dict[str, str]] = []
     for rel in _scan_paths(index):
         try:
             full = safe_path(index.project_root, rel)
@@ -360,9 +409,13 @@ def script_usage(
             continue
         entry: dict[str, Any] = {"file": rel}
         if rel.endswith((".unity", ".prefab")):
-            names = _game_objects_with_script(full, index, guid)
-            if names:
-                entry["game_objects"] = names
+            parsed = _load_parsed(full, index)
+            if isinstance(parsed, ParsedFile):
+                names = _game_objects_with_script(parsed, guid)
+                if names:
+                    entry["game_objects"] = names
+            else:
+                skipped.append(_skip_entry(rel, parsed))
         usages.append(entry)
     out = {
         "class_name": class_name,
@@ -370,6 +423,7 @@ def script_usage(
         "guid": guid,
         "usages": usages,
     }
+    _add_skipped(out, skipped)
     return _cap_dict(out, max_chars)
 
 
@@ -378,6 +432,30 @@ def script_usage(
 
 def _err(code: str, hint: str) -> dict[str, str]:
     return {"error": code, "hint": hint}
+
+
+def _not_found(path: str) -> dict[str, str]:
+    return _err("file_not_found", f"File not found: {path}. Use find_assets to get the right path.")
+
+
+def _is_lfs_pointer(text: str) -> bool:
+    return text.startswith("version https://git-lfs.github.com/spec/")
+
+
+def _skip_entry(rel: str, problem: dict[str, Any]) -> dict[str, str]:
+    return {"file": rel, "reason": str(problem.get("error") or problem.get("unsupported"))}
+
+
+def _add_skipped(out: dict[str, Any], skipped: list[dict[str, str]]) -> None:
+    """A few samples and the count: a project without LFS content would otherwise crowd out the results."""
+    if skipped:
+        out["skipped_total"] = len(skipped)
+        out["skipped"] = skipped[:SKIPPED_SAMPLES]
+
+
+def _project_settings_paths(index: ProjectIndex) -> list[str]:
+    folder = index.project_root / "ProjectSettings"
+    return sorted(f"ProjectSettings/{p.name}" for p in folder.glob("*.asset") if p.is_file())
 
 
 def _trunc(s: str, limit: int = STRING_LIMIT) -> str:
@@ -397,10 +475,10 @@ def _rel(index: ProjectIndex, path: Path) -> str:
 
 
 def _load_parsed(path: Path, index: ProjectIndex) -> ParsedFile | dict[str, Any]:
-    raw = parse_scene_or_prefab(path, index)
-    if isinstance(raw, dict):
-        return raw
-    return raw
+    try:
+        return parse_scene_or_prefab(path, index)
+    except OSError as exc:
+        return _err("read_error", type(exc).__name__)
 
 
 def _build_scenes(index: ProjectIndex) -> list[dict[str, Any]]:
@@ -426,7 +504,7 @@ def _build_scenes(index: ProjectIndex) -> list[dict[str, Any]]:
 
 def _render_subtree(
     parsed: ParsedFile,
-    transform_id: int,
+    go: Any,
     depth: int,
     max_depth: int | None,
     path_parts: list[str],
@@ -436,26 +514,11 @@ def _render_subtree(
 ) -> None:
     if max_depth is not None and depth > max_depth:
         return
-    go_id = parsed.transform_to_go.get(transform_id)
-    if go_id is None:
-        return
-    go = next((g for g in parsed.game_objects if g.file_id == go_id), None)
-    if go is None or (go.stripped and not go.is_prefab_instance):
-        return
     path_str = "/".join(path_parts + [go.name]) if path_parts else go.name
     if path_filter is None or path_filter in path_str.lower():
         lines.append("  " * depth + format_go_line(go, index))
-    for child_tid in go.children_transform_ids:
-        _render_subtree(
-            parsed,
-            child_tid,
-            depth + 1,
-            max_depth,
-            path_parts + [go.name],
-            path_filter,
-            index,
-            lines,
-        )
+    for child in parsed.children(go):
+        _render_subtree(parsed, child, depth + 1, max_depth, path_parts + [go.name], path_filter, index, lines)
 
 
 def _resolve_object(parsed: ParsedFile, spec: str) -> tuple[Any, dict[str, str] | None]:
@@ -464,7 +527,7 @@ def _resolve_object(parsed: ParsedFile, spec: str) -> tuple[Any, dict[str, str] 
             fid = int(spec[1:])
         except ValueError:
             return None, _err("bad_object", "fileID must follow & as an integer.")
-        go = next((g for g in parsed.game_objects if g.file_id == fid), None)
+        go = next((g for g in parsed.game_objects if g.file_id == fid or fid in g.alias_ids), None)
         if go is None:
             return None, _err("not_found", f"No GameObject with fileID {fid}.")
         return go, None
@@ -495,14 +558,42 @@ def _resolve_object(parsed: ParsedFile, spec: str) -> tuple[Any, dict[str, str] 
 
 
 def _child_by_name(parsed: ParsedFile, parent: Any, name: str) -> Any | None:
-    for tid in parent.children_transform_ids:
-        gid = parsed.transform_to_go.get(tid)
-        if gid is None:
+    return next((go for go in parsed.children(parent) if go.name == name), None)
+
+
+_TRANSFORM_KEYS = {
+    "m_LocalPosition": "position",
+    "m_LocalRotation": "rotation",
+    "m_LocalScale": "scale",
+    "m_AnchorMin": "anchor_min",
+    "m_AnchorMax": "anchor_max",
+    "m_AnchoredPosition": "anchored_position",
+    "m_SizeDelta": "size_delta",
+    "m_Pivot": "pivot",
+}
+
+
+def _transform_fields(parsed: ParsedFile, transform_id: int | None) -> dict[str, Any]:
+    for doc in parsed.object_by_file_id.get(transform_id or 0, []):
+        if doc.class_id in (4, 224):
+            out: dict[str, Any] = {"type": "RectTransform" if doc.class_id == 224 else "Transform"}
+            out.update({label: doc.data[key] for key, label in _TRANSFORM_KEYS.items() if key in doc.data})
+            return out
+    return {}
+
+
+def _instance_transform(go: Any) -> dict[str, Any]:
+    """Root transform values a prefab instance overrides (the rest come from the source prefab)."""
+    mods = go.instance_data.get("m_Modification")
+    modifications = mods.get("m_Modifications") if isinstance(mods, dict) else None
+    out: dict[str, Any] = {}
+    for mod in modifications or []:
+        if not isinstance(mod, dict) or not isinstance(mod.get("target"), dict):
             continue
-        go = next((g for g in parsed.game_objects if g.file_id == gid), None)
-        if go and go.name == name:
-            return go
-    return None
+        key, _, axis = str(mod.get("propertyPath")).partition(".")
+        if key in _TRANSFORM_KEYS and axis and mod["target"].get("fileID") in go.root_transform_ids:
+            out.setdefault(_TRANSFORM_KEYS[key], {})[axis] = mod.get("value")
+    return out
 
 
 def _component_type_label(comp: Any, index: ProjectIndex) -> str:
@@ -524,7 +615,7 @@ def _strip_m_prefix(obj: Any) -> Any:
     if isinstance(obj, dict):
         out = {}
         for k, v in obj.items():
-            key = k[2:] if k.startswith("m_") else k
+            key = k[2:] if isinstance(k, str) and k.startswith("m_") else k
             out[key] = _strip_m_prefix(v)
         return out
     if isinstance(obj, list):
@@ -579,38 +670,28 @@ def _prefab_used_in(index: ProjectIndex, guid: str | None) -> list[dict[str, Any
     return used
 
 
-def _game_objects_referencing_guid(path: Path, index: ProjectIndex, guid: str) -> list[str]:
-    parsed = _load_parsed(path, index)
-    if not isinstance(parsed, ParsedFile):
-        return []
-    names: list[str] = []
+def _game_objects_referencing_guid(parsed: ParsedFile, guid: str) -> list[str]:
+    """Names of nodes whose own data (components, or the instance's source and overrides) uses the guid."""
     g_lower = guid.lower()
-    for go in parsed.game_objects:
-        for comp in go.components:
-            if _structure_contains_guid(comp.data, g_lower):
-                names.append(go.name)
-                break
-    if not names:
-        for pi in parsed.prefab_instances:
-            if pi.source_guid == g_lower:
-                for go in parsed.game_objects:
-                    if go.is_prefab_instance and go.prefab_source and pi.source_prefab:
-                        names.append(go.name)
-    return sorted(set(names))
-
-
-def _game_objects_with_script(path: Path, index: ProjectIndex, script_guid: str) -> list[str]:
-    parsed = _load_parsed(path, index)
-    if not isinstance(parsed, ParsedFile):
-        return []
-    g = script_guid.lower()
-    names = [
+    names = {
         go.name
         for go in parsed.game_objects
-        for comp in go.components
+        if _structure_contains_guid(go.instance_data, g_lower)
+        or any(_structure_contains_guid(c.data, g_lower) for c in go.shown_components())
+        or any(_structure_contains_guid(d.data, g_lower) for d in parsed.object_by_file_id.get(go.file_id, []))
+    }
+    return sorted(names)
+
+
+def _game_objects_with_script(parsed: ParsedFile, script_guid: str) -> list[str]:
+    g = script_guid.lower()
+    names = {
+        go.name
+        for go in parsed.game_objects
+        for comp in go.shown_components()
         if comp.class_id == 114 and comp.script_guid == g
-    ]
-    return sorted(set(names))
+    }
+    return sorted(names)
 
 
 def _structure_contains_guid(data: Any, guid: str) -> bool:
@@ -643,23 +724,86 @@ def _json_size(obj: Any) -> int:
     return len(json.dumps(obj, separators=(",", ":"), ensure_ascii=False))
 
 
-def _cap_dict(data: dict[str, Any], max_chars: int) -> dict[str, Any]:
+def _cap_dict(
+    data: dict[str, Any],
+    max_chars: int,
+    *,
+    nested: str | None = None,
+    trim_order: tuple[str, ...] = (),
+) -> dict[str, Any]:
+    """Trim *data* to about *max_chars*.
+
+    ``nested`` names a key whose value is trimmed inside, keeping as many of its entries as possible.
+    Otherwise top-level lists lose items from the end, the ``trim_order`` keys first.
+    """
     if _json_size(data) <= max_chars:
         return data
+    marker = {"more_available": True, "note": "Output truncated; narrow the query or increase max_chars."}
+    budget = max(0, max_chars - _json_size(marker))
     trimmed = dict(data)
-    for key in list(trimmed.keys()):
-        if isinstance(trimmed[key], list) and trimmed[key]:
-            while trimmed[key] and _json_size(trimmed) > max_chars:
-                trimmed[key] = trimmed[key][:-1]
-            if _json_size(trimmed) > max_chars and not trimmed[key]:
-                break
-    if _json_size(trimmed) <= max_chars:
-        trimmed["more_available"] = True
-        trimmed["note"] = "Output truncated; narrow the query or increase max_chars."
-        return trimmed
-    trimmed["more_available"] = True
-    trimmed["note"] = "Output truncated; narrow the query or increase max_chars."
+    if nested and nested in trimmed:
+        rest = _json_size({**trimmed, nested: None})
+        trimmed[nested] = _shrink(trimmed[nested], budget - rest)
+    for key in ("skipped", *(trim_order or tuple(trimmed))):
+        value = trimmed.get(key)
+        if isinstance(value, list) and value and _json_size(trimmed) > budget:
+            # largest prefix that fits (possibly none of it)
+            low, high = 0, len(value) - 1
+            while low < high:
+                mid = (low + high + 1) // 2
+                if _json_size({**trimmed, key: value[:mid]}) <= budget:
+                    low = mid
+                else:
+                    high = mid - 1
+            trimmed[key] = value[:low]
+    if _json_size(trimmed) > budget:
+        trimmed = _shrink(trimmed, budget)
+    trimmed.update(marker)
     return trimmed
+
+
+def _shrink(value: Any, budget: int) -> Any:
+    """Return *value* cut down to about *budget* JSON chars, trimming the largest parts first."""
+    if _json_size(value) <= budget:
+        return value
+    if isinstance(value, str):
+        keep = max(0, min(len(value), budget - 5))
+        while keep and (size := _json_size(value[:keep] + "...")) > budget:
+            keep = min(keep - 1, keep * budget // size)  # escaping makes JSON longer than the text
+        return value[:keep] + "..."
+    if not isinstance(value, (list, dict)):
+        return value
+    items = list(value.items()) if isinstance(value, dict) else [(None, v) for v in value]
+    overheads = [1 if k is None else _json_size(str(k)) + 2 for k, _ in items]
+    sizes = [_json_size(v) for _, v in items]
+    # Water level: entries smaller than it stay whole, larger ones are cut to it.
+    room = budget - 2 - sum(overheads)
+    level = 0
+    for done, size in enumerate(sorted(sizes)):
+        share = room // (len(sizes) - done)
+        if size > share:
+            level = share
+            break
+        room -= size
+    if level >= 40:
+        kept = [(k, _shrink(v, level)) for k, v in items]
+    else:  # too many entries to share the room: keep a prefix
+        kept, used = [], 30  # room for the "N more" note
+        for (k, v), overhead, size in zip(items, overheads, sizes):
+            if size > budget // 4:  # one large entry must not push out all the others
+                v = _shrink(v, budget // 4)
+                size = _json_size(v)
+            if used + overhead + size > budget:
+                break
+            used += overhead + size
+            kept.append((k, v))
+    cut = len(kept) < len(items)
+    if isinstance(value, dict):
+        out = dict(kept)
+        if cut:
+            out["..."] = f"{len(items) - len(kept)} more"
+        return out
+    return [v for _, v in kept] + ([f"... {len(items) - len(kept)} more"] if cut else [])
 
 
 def _cap_text(text: str, max_chars: int) -> str | dict[str, Any]:

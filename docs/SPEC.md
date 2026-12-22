@@ -5,7 +5,7 @@ files directly, with no Unity Editor. Raw Unity YAML is huge and full of fileIDs
 compact form with references resolved to names and paths.
 
 ## Rules (hard)
-- Python 3.12+, package `blondie_mcp` in `src/blondie_mcp/`, official MCP Python SDK (`mcp`, FastMCP), stdio.
+- Python 3.10+, package `blondie_mcp` in `src/blondie_mcp/`, official MCP Python SDK (`mcp`, FastMCP), stdio.
 - Deps: `mcp`, `pyyaml`. Dev: `pytest`. Evals may add `tiktoken`, `anthropic`.
 - READ-ONLY. Never write inside the project folder. No subprocesses, no network in the server.
 - Folder-scoped: every path the server opens is resolved with `Path.resolve()` and must be inside the project root.
@@ -15,7 +15,7 @@ compact form with references resolved to names and paths.
   (names, string fields) as plain JSON strings and truncates long strings (200 chars).
 - Every tool output has a size cap (default 6000 chars, `max_chars` arg) and, when cut, ends with a
   `"more_available": true, "note": "..."` field so the agent knows to narrow the query.
-- Project root = `--project <path>` arg or `UNITY_PROJECT` env var. Must contain `Assets/` and `ProjectSettings/`.
+- Project root = `--project <path>` arg or `BLONDIE_PROJECT` env var (`UNITY_PROJECT` still accepted), else the working directory. Must contain `Assets/` and `ProjectSettings/`.
 
 ## Layout
 ```
