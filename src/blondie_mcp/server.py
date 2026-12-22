@@ -14,6 +14,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from blondie_mcp.index import ProjectIndex
 from blondie_mcp.paths import resolve_project
 from blondie_mcp import tools as T
+from blondie_mcp.yamlparse import clean_text
 
 _server: MCPServer | None = None
 _index: ProjectIndex | None = None
@@ -52,9 +53,9 @@ def _get_index() -> ProjectIndex:
 
 
 def _format_result(result: Any) -> str:
-    if isinstance(result, str):
-        return result
-    return json.dumps(result, separators=(",", ":"), ensure_ascii=False)
+    if not isinstance(result, str):
+        result = json.dumps(result, separators=(",", ":"), ensure_ascii=False)
+    return clean_text(result)
 
 
 def create_server() -> MCPServer:

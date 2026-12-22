@@ -47,7 +47,10 @@ def format_reference(
     if not isinstance(ref, dict):
         return str(ref)
 
-    file_id = int(ref.get("fileID", 0) or 0)
+    try:
+        file_id = int(ref.get("fileID", 0) or 0)
+    except (TypeError, ValueError):
+        return str(ref)
     guid = ref.get("guid")
     if guid is not None:
         guid = str(guid).lower()

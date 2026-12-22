@@ -9,6 +9,7 @@ import sys
 from blondie_mcp.index import ProjectIndex
 from blondie_mcp.paths import resolve_project
 from blondie_mcp import tools as T
+from blondie_mcp.yamlparse import clean_text
 
 TOOLS = (
     "project_overview",
@@ -35,10 +36,9 @@ def _add_common(parser: argparse.ArgumentParser) -> None:
 
 
 def _print_out(result: object) -> None:
-    if isinstance(result, str):
-        print(result)
-    else:
-        print(json.dumps(result, indent=2, ensure_ascii=False))
+    if not isinstance(result, str):
+        result = json.dumps(result, indent=2, ensure_ascii=False)
+    print(clean_text(result))
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -89,6 +89,9 @@ def main(argv: list[str] | None = None) -> None:
     p_script.add_argument("class_name", help="C# class name")
 
     args = parser.parse_args(argv)
+    # Redirected output on Windows defaults to a legacy code page that cannot hold most names.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     if args.tool == "doctor":
         from blondie_mcp import doctor
 

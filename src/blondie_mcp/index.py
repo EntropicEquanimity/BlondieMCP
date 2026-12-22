@@ -23,6 +23,9 @@ AssetType = Literal[
 ]
 
 _GUID_LINE = re.compile(r"^guid:\s*([0-9a-f]{32})\s*$", re.MULTILINE | re.IGNORECASE)
+_GUID_REF = re.compile(r"\bfileID:\s*-?\d+,\s*guid:\s*([0-9a-f]{32})\b", re.IGNORECASE)
+_PKG_CACHE_PREFIX = "Library/PackageCache/"
+_JUNCTION_TAG = 0xA0000003  # IO_REPARSE_TAG_MOUNT_POINT; other reparse points (OneDrive) are ordinary folders
 
 # Unity built-in resource guids (never reported as missing).
 BUILTIN_GUIDS: frozenset[str] = frozenset(
@@ -43,7 +46,9 @@ class ProjectIndex:
     path_to_guid: dict[str, str] = field(default_factory=dict)
     guid_source: dict[str, GuidSource] = field(default_factory=dict)
     assets_by_type: dict[AssetType, list[str]] = field(default_factory=dict)
-    _meta_cache: dict[str, tuple] = field(default_factory=dict)  # key -> (mtime, size, guid, source, rel_asset)
+    # key -> (mtime, size, guid, source, rel_asset, other guids the .meta references). The maps above derive from it.
+    _meta_cache: dict[str, tuple] = field(default_factory=dict)
+    _package_stamp: tuple = ()  # manifest.json / packages-lock.json when PackageCache was last scanned
     _last_refresh: float = 0.0
     _packages_scanned: bool = False
     _reads: int = 0
@@ -70,22 +75,22 @@ class ProjectIndex:
             return
         if packages is None:
             packages = force or not self._packages_scanned
+        stamp = self._stamp_packages()
+        packages = packages or stamp != self._package_stamp
         if force:
-            self.guid_to_path.clear()
-            self.path_to_guid.clear()
-            self.guid_source.clear()
             self._meta_cache.clear()
             self._packages_scanned = False
 
         seen_paths: set[str] = set()
         folders: set[str] = set()
+        inside = (self.project_root,)
 
         for root in (self.project_root / "Assets", self.project_root / "Packages"):
             if not root.is_dir():
                 continue
             # Only an embedded package's own Library (Packages/<name>/Library) is Unity's cache.
             library_depth = 1 if root.name == "Packages" else None
-            for meta_path, st, asset_kind in _walk_metas(root, library_depth=library_depth):
+            for meta_path, st, asset_kind in _walk_metas(root, inside, library_depth=library_depth):
                 if not asset_kind:
                     continue
                 asset_path = meta_path.with_suffix("")
@@ -93,11 +98,11 @@ class ProjectIndex:
                 seen_paths.add(rel)
                 if asset_kind == "folder":
                     folders.add(rel)
-                self._ingest_meta(meta_path, rel, source="project", force=force, st=st)
+                self._ingest_meta(meta_path, rel, rel, source="project", force=force, st=st)
 
         # Local "file:" packages are under active development, so rescan them every time.
         for name, pkg_root in self.local_packages():
-            for meta_path, st, asset_kind in _walk_metas(pkg_root, skip_dirs={".git"}, library_depth=0):
+            for meta_path, st, asset_kind in _walk_metas(pkg_root, (pkg_root, *inside), library_depth=0):
                 if not asset_kind:
                     continue
                 inner = meta_path.relative_to(pkg_root).with_suffix("").as_posix()
@@ -105,35 +110,66 @@ class ProjectIndex:
                 seen_paths.add(rel)
                 if asset_kind == "folder":
                     folders.add(rel)
-                self._ingest_meta(meta_path, rel, source="package", force=force, st=st)
+                self._ingest_meta(meta_path, rel, rel, source="package", force=force, st=st)
 
         pkg_cache = self.project_root / "Library" / "PackageCache"
         if packages and pkg_cache.is_dir():
-            for meta_path, st, asset_kind in _walk_metas(pkg_cache):
+            for meta_path, st, asset_kind in _walk_metas(pkg_cache, inside):
                 rel_meta = _relative(self.project_root, meta_path)
-                seen_paths.add(rel_meta)
-                if asset_kind == "file":
-                    rel_asset = _relative(self.project_root, meta_path.with_suffix(""))
-                    seen_paths.add(rel_asset)
-                    self._ingest_meta(meta_path, rel_asset, source="package", force=force, st=st)
-                else:
-                    self._ingest_meta_orphan(meta_path, force=force, st=st)
+                rel_asset = rel_meta.removesuffix(".meta")
+                # A .meta whose paired asset file is absent is keyed by its own path.
+                key = rel_asset if asset_kind == "file" else rel_meta
+                seen_paths.add(key)
+                self._ingest_meta(meta_path, key, rel_asset, source="package", force=force, st=st)
             self._packages_scanned = True
+            self._package_stamp = stamp
         elif not packages:
             # keep cached package entries alive
-            seen_paths.update(p for p in self._meta_cache if p.startswith("Library/PackageCache/"))
+            seen_paths.update(p for p in self._meta_cache if p.startswith(_PKG_CACHE_PREFIX))
 
         stale = [p for p in self._meta_cache if p not in seen_paths]
         for p in stale:
             del self._meta_cache[p]
-            g = self.path_to_guid.pop(p, None)
-            if g:
-                self.guid_to_path.pop(g, None)
-                self.guid_source.pop(g, None)
+            self._reads += 1
 
+        self._rebuild_maps()
         self.folders = folders
         self._rebuild_type_lists()
         self._last_refresh = time.monotonic()
+
+    def _rebuild_maps(self) -> None:
+        """Derive the guid maps from the cache, so moves and deletions cannot leave them out of step.
+
+        A package copy of a project guid is ignored: it never takes the project file's place.
+        """
+        guid_to_path: dict[str, str] = {}
+        path_to_guid: dict[str, str] = {}
+        guid_source: dict[str, GuidSource] = {}
+        entries = self._meta_cache.values()
+        in_project = {e[2] for e in entries if e[3] == "project"}
+        for _, _, guid, source, rel_asset, _ in entries:
+            if source != "project" and guid in in_project:
+                continue
+            guid_to_path[guid] = rel_asset
+            path_to_guid[rel_asset] = guid
+            guid_source[guid] = source
+        self.guid_to_path, self.path_to_guid, self.guid_source = guid_to_path, path_to_guid, guid_source
+
+    def meta_references(self):
+        """(asset path, source, guids) for each .meta outside PackageCache that references other assets."""
+        for key, (_, _, _, source, rel_asset, refs) in self._meta_cache.items():
+            if refs and not key.startswith(_PKG_CACHE_PREFIX):
+                yield rel_asset, source, refs
+
+    def _stamp_packages(self) -> tuple:
+        stamp = []
+        for name in ("manifest.json", "packages-lock.json"):
+            try:
+                st = (self.project_root / "Packages" / name).stat()
+                stamp.append((st.st_mtime_ns, st.st_size))
+            except OSError:
+                stamp.append(None)
+        return tuple(stamp)
 
     # -- optional on-disk cache, stored OUTSIDE the project (the project is never written to) --
 
@@ -161,20 +197,16 @@ class ProjectIndex:
             return False
         try:
             data = json.loads(f.read_text(encoding="utf-8"))
-            if data.get("version") != 1:
+            if data.get("version") != 2:
                 return False
-            for key, (mtime, size, guid, source, rel_asset) in data["entries"].items():
-                self._meta_cache[key] = (mtime, size, guid, source, rel_asset)
-                self.guid_to_path[guid] = rel_asset
-                self.path_to_guid[rel_asset] = guid
-                self.guid_source[guid] = source
+            for key, (mtime, size, guid, source, rel_asset, refs) in data["entries"].items():
+                if not all(isinstance(s, str) for s in (guid, source, rel_asset, *refs)):
+                    raise ValueError("bad cache entry")
+                self._meta_cache[key] = (mtime, size, guid, source, rel_asset, tuple(refs))
             self._packages_scanned = True
             return True
-        except (OSError, ValueError, KeyError, TypeError):
+        except Exception:  # a damaged cache file only costs a rescan
             self._meta_cache.clear()
-            self.guid_to_path.clear()
-            self.path_to_guid.clear()
-            self.guid_source.clear()
             return False
 
     def _save_disk_cache(self) -> None:
@@ -184,7 +216,7 @@ class ProjectIndex:
         try:
             f.parent.mkdir(parents=True, exist_ok=True)
             tmp = f.with_suffix(".tmp")
-            tmp.write_text(json.dumps({"version": 1, "entries": self._meta_cache}), encoding="utf-8")
+            tmp.write_text(json.dumps({"version": 2, "entries": self._meta_cache}), encoding="utf-8")
             tmp.replace(f)
         except OSError:
             pass  # cache is an optimisation only
@@ -214,7 +246,13 @@ class ProjectIndex:
 
     def packages_warning(self) -> str | None:
         """Explain false "missing" results on a project Unity has not opened (no Library/PackageCache)."""
-        if (self.project_root / "Library" / "PackageCache").is_dir():
+        cache = self.project_root / "Library" / "PackageCache"
+        if cache.is_dir():
+            if not _within(os.path.realpath(cache), (self.project_root,)):
+                return (
+                    "Library/PackageCache links to a folder outside the project, so it is not read. "
+                    "References to package assets will look missing even if they are fine."
+                )
             return None
         needed = [
             name
@@ -238,15 +276,21 @@ class ProjectIndex:
         ]
 
     def _ingest_meta(
-        self, meta_path: Path, rel_asset: str, *, source: GuidSource, force: bool, st: os.stat_result | None = None
+        self,
+        meta_path: Path,
+        key: str,
+        rel_asset: str,
+        *,
+        source: GuidSource,
+        force: bool,
+        st: os.stat_result | None = None,
     ) -> None:
         try:
             stat = st or meta_path.stat()
         except OSError:
             return
-        cache_key = rel_asset.replace("\\", "/")
         fingerprint = (stat.st_mtime, stat.st_size)
-        cached = self._meta_cache.get(cache_key)
+        cached = self._meta_cache.get(key)
         if not force and cached and cached[0:2] == fingerprint:
             return
 
@@ -258,43 +302,8 @@ class ProjectIndex:
         if not m:
             return
         guid = m.group(1).lower()
-        old_guid = self.path_to_guid.get(cache_key)
-        if old_guid and old_guid != guid:
-            self.guid_to_path.pop(old_guid, None)
-
-        self.guid_to_path[guid] = cache_key
-        self.path_to_guid[cache_key] = guid
-        self.guid_source[guid] = source
-        self._meta_cache[cache_key] = (stat.st_mtime, stat.st_size, guid, source, cache_key)
-        self._reads += 1
-
-    def _ingest_meta_orphan(self, meta_path: Path, *, force: bool, st: os.stat_result | None = None) -> None:
-        """Index a PackageCache .meta when the paired asset file is absent."""
-        try:
-            stat = st or meta_path.stat()
-        except OSError:
-            return
-        rel_meta = _relative(self.project_root, meta_path).replace("\\", "/")
-        fingerprint = (stat.st_mtime, stat.st_size)
-        cached = self._meta_cache.get(rel_meta)
-        if not force and cached and cached[0:2] == fingerprint:
-            return
-        try:
-            text = meta_path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            return
-        m = _GUID_LINE.search(text)
-        if not m:
-            return
-        guid = m.group(1).lower()
-        old = self.guid_to_path.get(guid)
-        if old and old != rel_meta.removesuffix(".meta"):
-            self.path_to_guid.pop(old, None)
-        rel_asset = rel_meta.removesuffix(".meta")
-        self.guid_to_path[guid] = rel_asset
-        self.path_to_guid[rel_asset] = guid
-        self.guid_source[guid] = "package"
-        self._meta_cache[rel_meta] = (stat.st_mtime, stat.st_size, guid, "package", rel_asset)
+        refs = {g.lower() for g in _GUID_REF.findall(text)} - {guid, "0" * 32}
+        self._meta_cache[key] = (*fingerprint, guid, source, rel_asset, tuple(sorted(refs)))
         self._reads += 1
 
     def _rebuild_type_lists(self) -> None:
@@ -318,10 +327,12 @@ class ProjectIndex:
         if not path.is_file():
             return {}
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError):
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError, RecursionError):
             return {}
-        deps = data.get("dependencies", {})
+        deps = data.get("dependencies") if isinstance(data, dict) else None
+        if not isinstance(deps, dict):
+            return {}
         return {str(k): str(v) for k, v in deps.items()}
 
     def unity_version(self) -> str | None:
@@ -369,17 +380,32 @@ def _classify(path: str) -> AssetType:
         return "scriptableobject"
     return "other"
 
-def _walk_metas(root: Path, skip_dirs: set[str] | None = None, library_depth: int | None = None):
+def _within(real: str, roots: tuple[Path, ...]) -> bool:
+    path = Path(real)
+    return any(path == r or r in path.parents for r in roots)
+
+
+def _walk_metas(root: Path, allowed: tuple[Path, ...], library_depth: int | None = None):
     """Yield (meta_path, stat, "file" | "folder" | None for the paired asset) using scandir.
 
-    ``skip_dirs`` are skipped at any depth; a folder named Library only at ``library_depth`` (0: directly
-    in ``root``). scandir gives the stat for free on Windows.
+    Folders Unity ignores (``.x``, ``x~``) are skipped, and a folder named Library at ``library_depth``
+    (0: directly in ``root``). scandir gives the stat for free on Windows.
 
-    Does not follow directory symlinks/junctions, so the walk can never leave the project folder.
+    Directory symlinks are not followed. A junction or file link is read only if it resolves inside
+    ``allowed``, and each folder is walked once, so a junction cycle ends.
     """
-    stack = [(str(root), 0)]
-    while stack:
-        d, depth = stack.pop()
+    real_root = os.path.realpath(root)
+    if not _within(real_root, allowed):
+        return
+    stack = [(str(root), 0, real_root)]
+    junctions: list[tuple[str, int, str]] = []  # walked last, so real paths are preferred
+    visited: set[str] = set()
+    while stack or junctions:
+        d, depth, real = stack.pop() if stack else junctions.pop()
+        key = os.path.normcase(real)
+        if key in visited:
+            continue
+        visited.add(key)
         try:
             with os.scandir(d) as it:
                 entries = list(it)
@@ -394,12 +420,21 @@ def _walk_metas(root: Path, skip_dirs: set[str] | None = None, library_depth: in
         for e in entries:
             try:
                 if e.is_dir(follow_symlinks=False):
-                    if skip_dirs and e.name in skip_dirs:
+                    if _unity_ignores(e.name) or (e.name == "Library" and depth == library_depth):
                         continue
-                    if e.name == "Library" and depth == library_depth:
+                    if getattr(e.stat(follow_symlinks=False), "st_reparse_tag", 0) == _JUNCTION_TAG:
+                        target = os.path.realpath(e.path)
+                        if _within(target, allowed):
+                            junctions.append((e.path, depth + 1, target))
                         continue
-                    stack.append((e.path, depth + 1))
-                elif e.name.endswith(".meta"):
+                    stack.append((e.path, depth + 1, os.path.join(real, e.name)))
+                elif e.name.endswith(".meta") and not _unity_ignores(e.name[:-5]):
+                    if e.is_symlink() and not _within(os.path.realpath(e.path), allowed):
+                        continue
                     yield Path(e.path), e.stat(), kinds.get(e.name[:-5])
             except OSError:
                 continue
+
+
+def _unity_ignores(name: str) -> bool:
+    return name.startswith(".") or name.endswith("~")
