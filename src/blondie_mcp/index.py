@@ -378,6 +378,10 @@ def is_resolvable_guid(guid: str, index: ProjectIndex) -> bool:
 def _relative(root: Path, path: Path) -> str:
     # Fast path: paths produced by _walk_metas are already under the resolved root (it never follows symlinks),
     # so avoid the per-file realpath syscalls that made big projects slow on Windows.
+    # Comparing the strings first: relative_to costs much more, and this runs for every .meta on every call.
+    text, prefix = str(path), str(root) + os.sep
+    if text.startswith(prefix):
+        return text[len(prefix):].replace(os.sep, "/")
     try:
         return path.relative_to(root).as_posix()
     except ValueError:

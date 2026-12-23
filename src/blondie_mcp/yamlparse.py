@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import pickle
 import re
+import threading
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -22,6 +25,12 @@ _TYPE_KEY = re.compile(r"([A-Za-z_]\w{0,63}):[ \t]*\r?(?:\n|$)")
 _LFS_PREFIX = b"version https://git-lfs.github.com/spec/"
 
 _SURROGATE = re.compile("[\ud800-\udfff]")
+
+# Parsed documents are kept between calls as pickles: exactly sized, fast to load, and each caller gets its own copy.
+_CACHE_MAX_BYTES = 128 * 1024 * 1024
+_cache: OrderedDict[str, tuple[tuple[int, int], bytes]] = OrderedDict()  # path -> ((mtime_ns, size), pickled docs)
+_cache_bytes = 0
+_cache_lock = threading.Lock()
 
 
 def clean_text(text: str) -> str:
@@ -72,6 +81,59 @@ def _unity_loader(base: type) -> type:
 
 _SafeLoader = _unity_loader(yaml.SafeLoader)
 _Loader = _unity_loader(yaml.CSafeLoader) if hasattr(yaml, "CSafeLoader") else _SafeLoader
+
+_TAG = "tag:yaml.org,2002:"
+_STR, _INT, _FLOAT, _NULL, _MAP, _SEQ = (_TAG + name for name in ("str", "int", "float", "null", "map", "seq"))
+
+
+def _build(loader: Any, node: Any) -> Any:
+    """What the loader's constructor makes of *node*, in about a fifth of the time; raises on anything unusual."""
+    kind, tag = node.__class__, node.tag
+    if kind is yaml.ScalarNode:
+        value = node.value
+        if _SURROGATE.search(value):
+            node.value = value = clean_text(value)
+        if tag == _STR:
+            return value
+        if tag == _INT:
+            if value.isdigit() and (value[0] != "0" or len(value) == 1):
+                return int(value)
+            return loader.construct_yaml_int(node)
+        if tag == _NULL:
+            return None
+        if tag == _FLOAT:
+            return loader.construct_yaml_float(node)
+    elif kind is yaml.MappingNode and tag == _MAP:
+        mapping: dict[Any, Any] = {}
+        raw: dict[str, str] = {}
+        for key_node, value_node in node.value:
+            key = _build(loader, key_node)
+            mapping[key] = _build(loader, value_node)
+            name = key_node.value
+            if name in ("m_Name", "propertyPath", "value") and value_node.__class__ is yaml.ScalarNode:
+                raw[name] = value_node.value
+        # Same as UnityLoader.construct_mapping: names stay as written.
+        if "m_Name" in raw:
+            mapping["m_Name"] = raw["m_Name"]
+        if raw.get("propertyPath") == "m_Name" and "value" in raw:
+            mapping["value"] = raw["value"]
+        return mapping
+    elif kind is yaml.SequenceNode and tag == _SEQ:
+        return [_build(loader, item) for item in node.value]
+    raise ValueError("leave this node to the loader")
+
+
+def _load(body: str) -> Any:
+    """``yaml.load(body, Loader=_Loader)``, faster for the plain documents Unity writes."""
+    try:
+        loader = _Loader(body)
+        try:
+            node = loader.get_single_node()
+            return None if node is None else _build(loader, node)
+        finally:
+            loader.dispose()
+    except Exception:  # the loader itself decides what it returns or raises
+        return yaml.load(body, Loader=_Loader)
 
 CLASS_NAMES: dict[int, str] = {
     1: "GameObject",
@@ -191,7 +253,7 @@ def parse_doc_body(body: str) -> dict[str, Any]:
         return {}
     try:
         _reject_aliases(body, _Loader)
-        parsed = yaml.load(body, Loader=_Loader)
+        parsed = _load(body)
     except yaml.YAMLError:
         _reject_aliases(body, _SafeLoader)
         parsed = yaml.load(body, Loader=_SafeLoader)
@@ -219,7 +281,38 @@ def parse_unity_yaml(text: str) -> list[Doc]:
 
 
 def parse_unity_file(path: Path) -> list[Doc] | dict[str, str]:
-    """Read and parse a Unity asset path."""
+    """Read and parse a Unity asset path; a file unchanged since last time is not parsed again."""
+    global _cache_bytes
+    stat = path.stat()
+    key, stamp = str(path), (stat.st_mtime_ns, stat.st_size)
+    with _cache_lock:
+        cached = _cache.get(key)
+        if cached and cached[0] == stamp:
+            _cache.move_to_end(key)
+        else:
+            cached = None
+    if cached:
+        return pickle.loads(cached[1])
+
+    result = _parse_unity_file(path)
+    if isinstance(result, list):  # problems are looked at afresh each time
+        try:
+            blob = pickle.dumps(result, pickle.HIGHEST_PROTOCOL)
+        except RecursionError:  # very deeply nested data is simply not kept
+            return result
+        with _cache_lock:
+            old = _cache.pop(key, None)
+            if old:
+                _cache_bytes -= len(old[1])
+            if len(blob) <= _CACHE_MAX_BYTES:
+                _cache[key] = (stamp, blob)
+                _cache_bytes += len(blob)
+                while _cache_bytes > _CACHE_MAX_BYTES:
+                    _cache_bytes -= len(_cache.popitem(last=False)[1][1])
+    return result
+
+
+def _parse_unity_file(path: Path) -> list[Doc] | dict[str, str]:
     content = read_unity_file(path)
     if isinstance(content, dict):
         return content

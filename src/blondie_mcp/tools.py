@@ -5,6 +5,7 @@ from __future__ import annotations
 import fnmatch
 import json
 import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +16,7 @@ from blondie_mcp.model import (
     format_go_line,
     parse_scene_or_prefab,
 )
-from blondie_mcp.paths import safe_path
+from blondie_mcp.paths import safe_path, safe_paths
 from blondie_mcp.resolve import resolve_field_values, script_label
 from blondie_mcp.yamlparse import parse_unity_file
 
@@ -341,10 +342,11 @@ def _collect_references(
     """Every file referencing the guid, and the files that could not be searched. Uncapped."""
     hits: list[dict[str, Any]] = []
     skipped: list[dict[str, str]] = []
+    check = safe_paths(index.project_root)
     for rel, on_disk in _scan_files(index) + [(p, p) for p in _project_settings_paths(index)]:
         if path_hint and rel == path_hint:
             continue
-        read = _read_for_scan(index, rel, on_disk, skipped)
+        read = _read_for_scan(check, rel, on_disk, skipped)
         if read is None or guid not in read[1].lower():
             continue
         entry: dict[str, Any] = {"file": rel}
@@ -386,8 +388,9 @@ def missing_references(
 
     grouped: list[dict[str, Any]] = []
     skipped: list[dict[str, str]] = []
+    check = safe_paths(index.project_root)
     for rel, on_disk in sorted(files):
-        read = _read_for_scan(index, rel, on_disk, skipped)
+        read = _read_for_scan(check, rel, on_disk, skipped)
         if read is None:
             continue
         full, text = read
@@ -441,8 +444,9 @@ def script_usage(
     others = [path for path, _ in scripts[1:]]
     usages: list[dict[str, Any]] = []
     skipped: list[dict[str, str]] = []
+    check = safe_paths(index.project_root)
     for rel, on_disk in _scan_files(index):
-        read = _read_for_scan(index, rel, on_disk, skipped)
+        read = _read_for_scan(check, rel, on_disk, skipped)
         if read is None or guid not in read[1].lower():
             continue
         entry: dict[str, Any] = {"file": rel}
@@ -501,11 +505,11 @@ def _is_lfs_pointer(text: str) -> bool:
 
 
 def _read_for_scan(
-    index: ProjectIndex, rel: str, on_disk: str, skipped: list[dict[str, str]]
+    check: Callable[[str], Path], rel: str, on_disk: str, skipped: list[dict[str, str]]
 ) -> tuple[Path, str] | None:
     """(path, text) of a file to search, or None; files that cannot be searched are added to skipped."""
     try:
-        full = safe_path(index.project_root, on_disk)
+        full = check(on_disk)
         text = full.read_text(encoding="utf-8", errors="replace")
     except (OSError, ValueError):  # PermissionError (outside the project) is an OSError
         return None
