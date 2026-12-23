@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from pathlib import Path
 
 _REQUIRED_MARKERS = ("Assets", "ProjectSettings")
@@ -47,10 +48,32 @@ def safe_path(project_root: Path | str, relative_or_absolute: Path | str) -> Pat
     Rejects paths that escape via ``..``, absolute paths outside the root, and
     symlink/junction hops that leave the root (checked at each path component).
     """
+    return _inside(_checked_root(project_root), relative_or_absolute, set())
+
+
+def safe_paths(project_root: Path | str) -> Callable[[Path | str], Path]:
+    """:func:`safe_path` for one pass over many files: the root and each folder are checked once, not per file."""
+    root: Path | None = None
+    plain: set[Path] = set()
+
+    def check(relative_or_absolute: Path | str) -> Path:
+        nonlocal root
+        if root is None:
+            root = _checked_root(project_root)
+        return _inside(root, relative_or_absolute, plain)
+
+    return check
+
+
+def _checked_root(project_root: Path | str) -> Path:
     root = Path(project_root).resolve()
     if not all((root / marker).is_dir() for marker in _REQUIRED_MARKERS):
         raise ValueError(f"Invalid Unity project root: {root}")
+    return root
 
+
+def _inside(root: Path, relative_or_absolute: Path | str, plain: set[Path]) -> Path:
+    """The path resolved and confined to *root*; *plain* holds folders whose components already passed."""
     raw = Path(relative_or_absolute)
     try:
         candidate = (root / raw).resolve() if not raw.is_absolute() else raw.resolve()
@@ -66,8 +89,10 @@ def safe_path(project_root: Path | str, relative_or_absolute: Path | str) -> Pat
 
     # Reject symlink/junction components that resolve outside root.
     rel = candidate.relative_to(root)
-    part = root
-    for segment in rel.parts:
+    folder = candidate.parent
+    seen = folder in plain
+    part = folder if seen else root
+    for segment in rel.parts[-1:] if seen else rel.parts:
         part = part / segment
         try:
             linked = part.is_symlink()
@@ -82,6 +107,7 @@ def safe_path(project_root: Path | str, relative_or_absolute: Path | str) -> Pat
                     f"Symlink escapes project root: {part}"
                 ) from exc
 
+    plain.add(folder)
     return candidate
 
 
