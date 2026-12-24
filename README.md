@@ -11,6 +11,8 @@ PlacedTower [MISSING(00000000deadbeef00000000deadbeef), TowerController]
   TowerController.accentMaterial -> MISSING(11111111111111111111111111111111)
 ```
 
+[![BlondieMCP MCP server](https://mcprush.com/badge/blondiemcp/card.svg)](https://mcprush.com/to/blondiemcp?ref=badge)
+
 ## How it differs from Editor-based Unity MCP servers
 
 | | Editor-based servers | BlondieMCP |
